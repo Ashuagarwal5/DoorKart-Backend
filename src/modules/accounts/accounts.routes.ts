@@ -37,10 +37,10 @@ const authLimiter = rateLimit({
 });
 
 const emailSchema = accountEmailSchema;
-const requestOtpBody = z.strictObject({ email: emailSchema });
-const verifyOtpBody = z.strictObject({ email: emailSchema, code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code') });
-const googleBody = z.strictObject({ idToken: z.string().min(20).max(5000) });
-const profileBody = z.strictObject({
+export const requestOtpBody = z.strictObject({ email: emailSchema });
+export const verifyOtpBody = z.strictObject({ email: emailSchema, code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code') });
+export const googleBody = z.strictObject({ idToken: z.string().min(20).max(5000) });
+export const profileBody = z.strictObject({
   fullName: z
     .string()
     .trim()

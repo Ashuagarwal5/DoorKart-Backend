@@ -9,6 +9,7 @@ import { DEFAULT_LOGIN_RATE_LIMIT, type LoginRateLimit } from './modules/admin/a
 import { createAdminRouter } from './modules/admin/admin.routes.js';
 import { accountRouter, authRouter } from './modules/accounts/accounts.routes.js';
 import { catalogRouter } from './modules/catalog/catalog.routes.js';
+import { docsRouter } from './docs/docs.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
 import { publicReviewsRouter } from './modules/reviews/reviews.routes.js';
@@ -58,6 +59,9 @@ export function createApp(options: AppOptions = {}): Express {
     app.use(requestLogger);
   }
 
+  if (env.apiDocsEnabled) {
+    app.use(docsRouter);
+  }
   app.use(healthRouter);
   app.use(API_PREFIX, catalogRouter);
   app.use(API_PREFIX, publicReviewsRouter);

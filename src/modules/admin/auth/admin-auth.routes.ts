@@ -22,13 +22,13 @@ export type LoginRateLimit = { limit: number; windowMs: number };
 /** 10 failed attempts per address per 15 minutes. Successful logins are not counted. */
 export const DEFAULT_LOGIN_RATE_LIMIT: LoginRateLimit = { limit: 10, windowMs: 15 * 60 * 1000 };
 
-const loginBodySchema = z.strictObject({
+export const loginBodySchema = z.strictObject({
   email: z.string().trim().min(3).max(254),
   // No strength rules here: those apply when a password is chosen, not when it is used.
   password: z.string().min(1).max(200),
 });
 
-const changePasswordBodySchema = z.strictObject({
+export const changePasswordBodySchema = z.strictObject({
   currentPassword: z.string().min(1).max(200),
   // Strength rules are applied in the handler so their message is shown as is.
   newPassword: z.string().min(1).max(200),

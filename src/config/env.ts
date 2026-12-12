@@ -24,6 +24,8 @@ const envSchema = z.object({
    * makes saved secrets unreadable, so the admin would have to enter them again.
    */
   SECRETS_KEY: z.string().trim().default(''),
+  /** Serves Swagger UI at /docs. On by default except in production, where it must be switched on deliberately. */
+  API_DOCS_ENABLED: z.enum(['true', 'false']).optional(),
 });
 
 function parseSecretsKey(value: string): Buffer | null {
@@ -64,4 +66,5 @@ export const env = {
   trustProxyHops: parsed.data.TRUST_PROXY_HOPS,
   uploadDir: path.resolve(parsed.data.UPLOAD_DIR),
   secretsKey: secretsKey,
+  apiDocsEnabled: (parsed.data.API_DOCS_ENABLED ?? (parsed.data.NODE_ENV === 'production' ? 'false' : 'true')) === 'true',
 };

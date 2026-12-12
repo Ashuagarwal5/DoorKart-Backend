@@ -29,7 +29,7 @@ const areaFields = {
   isActive: z.boolean(),
 };
 
-const createBodySchema = z.strictObject({
+export const createBodySchema = z.strictObject({
   name: areaFields.name,
   pincode: areaFields.pincode,
   deliveryChargePaise: areaFields.deliveryChargePaise,
@@ -38,7 +38,7 @@ const createBodySchema = z.strictObject({
   isActive: areaFields.isActive.default(true),
 });
 
-const updateBodySchema = z
+export const updateBodySchema = z
   .strictObject(areaFields)
   .partial()
   .refine((body) => Object.keys(body).length > 0, { message: 'Send at least one field to change' });
