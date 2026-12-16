@@ -3,6 +3,7 @@ import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { phoneSearchDigits } from '../../../lib/mobile.js';
 import { pageArgs, pageResult } from '../../../lib/pagination.js';
 import { prisma } from '../../../lib/prisma.js';
+import { readSettings } from '../../settings/settings.service.js';
 import { shopDateRange } from '../../../lib/time.js';
 import { emitOrderStatusEvent, emitPaymentCollected } from '../../notifications/emitters.js';
 import type { AdminContext } from '../auth/session.js';
@@ -16,6 +17,7 @@ import {
   reverseSale,
   statusesThatCanMoveTo,
 } from '../../orders/order-lifecycle.js';
+import { cancelledBy, returnSummary } from '../../../lib/order-cancel.js';
 import type { ListOrdersQuery } from './admin-orders.schemas.js';
 
 /**
@@ -28,7 +30,10 @@ const listSelect = {
   orderNumber: true,
   customerName: true,
   customerPhone: true,
+  addressLine1: true,
   area: true,
+  city: true,
+  pincode: true,
   subtotalPaise: true,
   deliveryChargePaise: true,
   discountPaise: true,
@@ -39,13 +44,30 @@ const listSelect = {
   createdAt: true,
   deliveredAt: true,
   items: { select: { quantity: true } },
+  statusHistory: { select: { status: true, createdAt: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
+  returnCases: { select: { status: true, kind: true, approvedAmountPaise: true } },
 } satisfies Prisma.OrderSelect;
 
 type ListedOrder = Prisma.OrderGetPayload<{ select: typeof listSelect }>;
 
 function toListItem(order: ListedOrder) {
-  const { items, ...rest } = order;
-  return { ...rest, itemCount: items.reduce((count, item) => count + item.quantity, 0) };
+  const { items, statusHistory, returnCases, ...rest } = order;
+  return {
+    ...rest,
+    cancelledBy: cancelledBy(order.orderStatus, statusHistory),
+    returns: returnSummary(returnCases),
+    itemCount: items.reduce((count, item) => count + item.quantity, 0),
+    // When each stage happened. Who did it is left to the order's own page.
+    statusHistory: statusHistory.map((entry) => ({
+      status: entry.status,
+      createdAt: entry.createdAt,
+      byCustomer: entry.adminUserId === null,
+    })),
+    // The same rules as the order's own page, so the list can offer the next step.
+    allowedNextStatuses: ORDER_TRANSITIONS[order.orderStatus],
+    canCollectPayment:
+      order.paymentStatus === 'PENDING' && CASH_COLLECTION_STATUSES.includes(order.orderStatus),
+  };
 }
 
 const detailInclude = {
@@ -58,6 +80,7 @@ const detailInclude = {
     orderBy: { createdAt: 'asc' },
     include: { adminUser: { select: { id: true, name: true } } },
   },
+  returnCases: { select: { status: true, kind: true, approvedAmountPaise: true } },
 } satisfies Prisma.OrderInclude;
 
 type DetailedOrder = Prisma.OrderGetPayload<{ include: typeof detailInclude }>;
@@ -99,6 +122,8 @@ function toDetail(order: DetailedOrder) {
     allowedNextStatuses: ORDER_TRANSITIONS[order.orderStatus],
     canCollectPayment:
       order.paymentStatus === 'PENDING' && CASH_COLLECTION_STATUSES.includes(order.orderStatus),
+    cancelledBy: cancelledBy(order.orderStatus, order.statusHistory.map((entry) => ({ status: entry.status, adminUserId: entry.adminUser?.id ?? null }))),
+    returns: returnSummary(order.returnCases),
     statusHistory: order.statusHistory.map((entry) => ({
       status: entry.status,
       note: entry.note,
@@ -122,12 +147,36 @@ function toDetail(order: DetailedOrder) {
 
 export type AdminOrderDetail = ReturnType<typeof toDetail>;
 
+/**
+ * A cancelled order was closed by the customer, rejected by the shop before it accepted it, or
+ * cancelled by the shop afterwards. The history tells them apart.
+ */
+export function closedByWhere(closedBy: NonNullable<ListOrdersQuery['closedBy']>): Prisma.OrderWhereInput {
+  const byShop = { some: { status: 'CANCELLED' as const, adminUserId: { not: null } } };
+  const accepted = { status: 'CONFIRMED' as const };
+  const cancelled = { orderStatus: 'CANCELLED' as const };
+  if (closedBy === 'customer') {
+    return { ...cancelled, statusHistory: { some: { status: 'CANCELLED', adminUserId: null } } };
+  }
+  return {
+    ...cancelled,
+    AND: [{ statusHistory: byShop }, { statusHistory: closedBy === 'rejected' ? { none: accepted } : { some: accepted } }],
+  };
+}
+
 function buildListWhere(query: ListOrdersQuery): Prisma.OrderWhereInput {
   const { start, end } = shopDateRange(query.from, query.to);
   const phoneDigits = query.search ? phoneSearchDigits(query.search) : null;
 
   return {
     ...(query.status ? { orderStatus: query.status } : {}),
+    ...(query.closedBy ? { AND: [closedByWhere(query.closedBy)] } : {}),
+    ...(query.returnStatus
+      ? { returnCases: query.returnStatus === 'any' ? { some: {} } : { some: { status: query.returnStatus } } }
+      : {}),
+    ...(query.area ? { area: { equals: query.area, mode: 'insensitive' } } : {}),
+    ...(query.city ? { city: { equals: query.city, mode: 'insensitive' } } : {}),
+    ...(query.pincode ? { pincode: query.pincode } : {}),
     ...(query.paymentStatus ? { paymentStatus: query.paymentStatus } : {}),
     ...(start || end ? { createdAt: { ...(start ? { gte: start } : {}), ...(end ? { lt: end } : {}) } } : {}),
     ...(query.search
@@ -139,6 +188,22 @@ function buildListWhere(query: ListOrdersQuery): Prisma.OrderWhereInput {
           ],
         }
       : {}),
+  };
+}
+
+/** The areas, cities and pincodes that appear on orders, for the list's filters. */
+export async function listOrderLocations() {
+  const [areas, cities, pincodes] = await Promise.all([
+    prisma.order.findMany({ distinct: ['area'], select: { area: true }, orderBy: { area: 'asc' } }),
+    prisma.order.findMany({ distinct: ['city'], select: { city: true }, orderBy: { city: 'asc' } }),
+    prisma.order.findMany({ distinct: ['pincode'], select: { pincode: true }, orderBy: { pincode: 'asc' } }),
+  ]);
+  // "Sodala" and "sodala" are one place, and the filter ignores case too.
+  const unique = (values: string[]) => [...new Map(values.filter(Boolean).map((value) => [value.toLowerCase(), value])).values()];
+  return {
+    areas: unique(areas.map((row) => row.area)),
+    cities: unique(cities.map((row) => row.city)),
+    pincodes: unique(pincodes.map((row) => row.pincode)),
   };
 }
 
@@ -167,12 +232,68 @@ export async function listRecentOrders(limit: number) {
   return orders.map(toListItem);
 }
 
-export async function getOrderDetail(id: string): Promise<AdminOrderDetail> {
+/**
+ * Who the customer is to the shop, shown beside an order so the shop can decide with context:
+ * how often they buy, whether they owe cash, any flag, and their other recent orders.
+ */
+async function customerInsight(customerId: string, thisOrderId: string) {
+  const [customer, groups, others] = await Promise.all([
+    prisma.customer.findUnique({ where: { id: customerId }, select: { createdAt: true, flag: true, flagNote: true, flaggedAt: true } }),
+    prisma.order.groupBy({ by: ['orderStatus', 'paymentStatus'], where: { customerId }, _count: { _all: true }, _sum: { grandTotalPaise: true } }),
+    prisma.order.findMany({
+      where: { customerId, id: { not: thisOrderId } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      take: 5,
+      select: {
+        id: true, orderNumber: true, orderStatus: true, paymentStatus: true, grandTotalPaise: true, createdAt: true,
+        statusHistory: { select: { status: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
+      },
+    }),
+  ]);
+  let orderCount = 0;
+  let cancelledCount = 0;
+  let totalSpendPaise = 0;
+  let cashPendingPaise = 0;
+  for (const row of groups) {
+    orderCount += row._count._all;
+    if (row.orderStatus === 'CANCELLED') {
+      cancelledCount += row._count._all;
+      continue;
+    }
+    // A delivery that failed was not bought, so it is not money the customer spent.
+    if (row.orderStatus === 'DELIVERY_FAILED') continue;
+    totalSpendPaise += row._sum.grandTotalPaise ?? 0;
+    if (row.orderStatus === 'DELIVERED' && row.paymentStatus === 'PENDING') cashPendingPaise += row._sum.grandTotalPaise ?? 0;
+  }
+  return {
+    since: customer?.createdAt ?? null,
+    flag: customer?.flag ?? 'NONE',
+    flagNote: customer?.flagNote ?? null,
+    flaggedAt: customer?.flaggedAt ?? null,
+    orderCount,
+    cancelledCount,
+    totalSpendPaise,
+    cashPendingPaise,
+    otherOrders: others.map(({ statusHistory, ...order }) => ({ ...order, cancelledBy: cancelledBy(order.orderStatus, statusHistory) })),
+  };
+}
+
+export async function getOrderDetail(
+  id: string
+): Promise<AdminOrderDetail & { shop: Record<'address' | 'phone' | 'email', string | null>; customer: Awaited<ReturnType<typeof customerInsight>> }> {
   const order = await prisma.order.findUnique({ where: { id }, include: detailInclude });
   if (!order) {
     throw notFound('ORDER_NOT_FOUND', 'This order does not exist.');
   }
-  return toDetail(order);
+  // The printed bill carries the shop's contact details. They are public (customers see them in
+  // the app), and are sent here because the settings page itself is for super admins only.
+  const settings = await readSettings();
+  const shop = {
+    address: settings.text('shop.address') || null,
+    phone: settings.text('shop.phone') || null,
+    email: settings.text('shop.email') || null,
+  };
+  return { ...toDetail(order), shop, customer: await customerInsight(order.customerId, order.id) };
 }
 
 type Rejection = { orderStatus: OrderStatus; paymentStatus: string } | null;
@@ -300,6 +421,50 @@ export async function reopenDeliveredOrder(
   });
 
   console.log(`[orders] ${admin.email} reopened a delivered order (${id})`);
+  return getOrderDetail(id);
+}
+
+/**
+ * Correction for cash marked as collected by mistake: the payment goes back to PENDING, so the
+ * order can again be delivered, failed or cancelled. Super admins only (see the route), with a
+ * reason kept in the payment history. Refused once any return/refund case exists, because its
+ * amounts rest on that cash.
+ */
+export async function undoCashCollection(
+  id: string,
+  reason: string,
+  admin: AdminContext
+): Promise<AdminOrderDetail> {
+  await prisma.$transaction(async (tx) => {
+    // The update locks the order, which is also the lock return-case changes take.
+    const { count } = await tx.order.updateMany({
+      where: { id, paymentStatus: 'COLLECTED' },
+      data: { paymentStatus: 'PENDING', paymentCollectedAt: null },
+    });
+    if (count === 0) {
+      if (!(await tx.order.findUnique({ where: { id }, select: { id: true } }))) {
+        throw notFound('ORDER_NOT_FOUND', 'This order does not exist.');
+      }
+      throw conflict('INVALID_PAYMENT_TRANSITION', 'No cash is recorded as collected for this order.');
+    }
+    if ((await tx.returnCase.count({ where: { orderId: id } })) > 0) {
+      throw unprocessable(
+        'ORDER_CORRECTION_NOT_ALLOWED',
+        'This order has a return or refund case, so the collected cash cannot be undone.'
+      );
+    }
+    await tx.paymentStatusHistory.create({
+      data: {
+        orderId: id,
+        fromStatus: 'COLLECTED',
+        toStatus: 'PENDING',
+        note: `Correction: ${reason}`.slice(0, 500),
+        adminUserId: admin.id,
+      },
+    });
+  });
+
+  console.log(`[orders] ${admin.email} undid a cash collection (${id})`);
   return getOrderDetail(id);
 }
 

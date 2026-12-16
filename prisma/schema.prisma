@@ -81,6 +81,11 @@ model Product {
   brand             String?
   mrpPaise          Int
   sellingPricePaise Int
+  // An optional timed sale: customers pay salePricePaise between saleStartsAt and saleEndsAt.
+  // All three are set together (a CHECK constraint in the migration enforces it).
+  salePricePaise    Int?
+  saleStartsAt      DateTime?
+  saleEndsAt        DateTime?
   kind ProductKind @default(STANDARD)
   variants PackVariant[]
   comboComponents ComboComponent[] @relation("Combo")
@@ -147,10 +152,21 @@ model ProductImage {
 }
 
 // Guest-checkout customer, identified by normalized 10-digit Indian mobile number.
+// How the shop treats a customer. BLOCKED customers cannot place new orders.
+enum CustomerFlag {
+  NONE
+  RISKY_COD
+  BLOCKED
+}
+
 model Customer {
   id        String   @id @default(cuid())
   fullName  String
   mobile    String   @unique
+  flag      CustomerFlag @default(NONE)
+  // Why the customer was flagged, written by an admin. Never shown to the customer.
+  flagNote  String?
+  flaggedAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

@@ -298,7 +298,10 @@ const exampleAdminOrderItem = {
   orderNumber: ORDER_NUMBER,
   customerName: 'Asha Sharma',
   customerPhone: '9876543210',
+  addressLine1: '12 MG Road',
   area: 'Gandhi Nagar',
+  city: 'Jaipur',
+  pincode: '302015',
   subtotalPaise: 21000,
   deliveryChargePaise: 2000,
   discountPaise: 0,
@@ -309,6 +312,9 @@ const exampleAdminOrderItem = {
   createdAt: NOW,
   deliveredAt: null,
   itemCount: 2,
+  statusHistory: [{ status: 'PLACED', createdAt: NOW, byCustomer: true }],
+  allowedNextStatuses: ['CONFIRMED', 'CANCELLED'],
+  canCollectPayment: false,
 };
 
 const exampleAdminOrderDetail = {
@@ -419,7 +425,10 @@ const schemas: Record<string, Json> = {
     properties: {
       id: str(), name: str(), slug: str(), description: str(), sku: str(), brand: nullableStr(),
       kind: { type: 'string', enum: ['STANDARD', 'COMBO'] },
-      mrpPaise: money('MRP'), sellingPricePaise: money('Selling price'),
+      mrpPaise: money('MRP'), sellingPricePaise: money('Selling price right now: the sale price while a timed sale runs, otherwise the regular price'),
+      regularPricePaise: money('Regular selling price, without any sale'),
+      salePricePaise: { type: ['integer', 'null'], description: 'The sale price, only while a timed sale is running (otherwise null).' },
+      saleEndsAt: { ...dateTime, type: ['string', 'null'], description: 'When the running sale ends, for a countdown (otherwise null).' },
       isFeatured: { type: 'boolean' }, isNew: { type: 'boolean' },
       availableQuantity: { type: 'integer', minimum: 0 },
       readyQuantity: { type: 'integer', minimum: 0, description: 'Units that can ship now. Lower than availableQuantity while backorders wait for stock.' },
@@ -492,11 +501,14 @@ const schemas: Record<string, Json> = {
   AdminOrderListItem: {
     type: 'object',
     properties: {
-      id: str(), orderNumber: str(), customerName: str(), customerPhone: str(), area: str(),
+      id: str(), orderNumber: str(), customerName: str(), customerPhone: str(), addressLine1: str(), area: str(), city: str(), pincode: str(),
       subtotalPaise: money('Subtotal'), deliveryChargePaise: money('Delivery charge'), discountPaise: money('Discount'), grandTotalPaise: money('Grand total'),
       paymentMethod: { type: 'string', enum: ['COD'] }, paymentStatus: { type: 'string', enum: PAYMENT_STATUSES },
       orderStatus: { type: 'string', enum: ORDER_STATUSES }, createdAt: dateTime, deliveredAt: { ...dateTime, type: ['string', 'null'] },
       itemCount: { type: 'integer' },
+      statusHistory: { type: 'array', items: { type: 'object', properties: { status: { type: 'string', enum: ORDER_STATUSES }, createdAt: dateTime, byCustomer: { type: 'boolean' } } }, description: 'When the order reached each status, oldest first.' },
+      allowedNextStatuses: { type: 'array', items: { type: 'string', enum: ORDER_STATUSES }, description: 'The status changes the server will accept right now.' },
+      canCollectPayment: { type: 'boolean' },
     },
   },
   AdminOrder: {
@@ -515,7 +527,10 @@ const schemas: Record<string, Json> = {
     properties: {
       id: str(), name: str(), slug: str(), description: nullableStr(), imageUrl: nullableStr(), displayOrder: { type: 'integer' },
       isActive: { type: 'boolean' }, parentId: nullableStr(), parentName: nullableStr(),
-      childCount: { type: 'integer' }, productCount: { type: 'integer' }, createdAt: dateTime, updatedAt: dateTime,
+      childCount: { type: 'integer' }, productCount: { type: 'integer' },
+      depth: { type: 'integer', description: '1 for a top-level category, 2 for its child, and so on.' },
+      path: { type: 'array', items: str(), description: 'Names from the top level down to this category.' },
+      createdAt: dateTime, updatedAt: dateTime,
     },
   },
   AdminProduct: {
@@ -525,6 +540,9 @@ const schemas: Record<string, Json> = {
       properties: {
         categoryId: str(), stockQuantity: { type: 'integer' }, reservedQuantity: { type: 'integer' },
         lowStockThreshold: { type: 'integer' }, isLowStock: { type: 'boolean' }, isActive: { type: 'boolean' }, allowBackorder: { type: 'boolean' },
+        salePricePaise: { type: ['integer', 'null'], description: 'Timed sale price. Set with saleStartsAt and saleEndsAt, or all three null.' },
+        saleStartsAt: { ...dateTime, type: ['string', 'null'] }, saleEndsAt: { ...dateTime, type: ['string', 'null'] },
+        saleStatus: { type: 'string', enum: ['NONE', 'SCHEDULED', 'ACTIVE', 'ENDED'] },
         procurementCostPaise: { type: ['integer', 'null'] }, gstRatePercent: { type: ['integer', 'null'], enum: [0, 5, 12, 18, 28, null] },
         hsnCode: nullableStr(), weightGrams: { type: ['integer', 'null'] }, lengthMm: { type: ['integer', 'null'] },
         widthMm: { type: ['integer', 'null'] }, heightMm: { type: ['integer', 'null'] },
@@ -546,6 +564,14 @@ const schemas: Record<string, Json> = {
       ordersByStatus: { type: 'object', additionalProperties: { type: 'integer' } },
       recentOrders: { type: 'array', items: { type: 'object', additionalProperties: true } },
       lowStockProducts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      dailySales: {
+        type: 'array', description: 'The last 30 shop days, oldest first',
+        items: { type: 'object', properties: { day: { type: 'string', format: 'date' }, orders: { type: 'integer' }, delivered: { type: 'integer' }, revenuePaise: money('Delivered that day'), collectedPaise: money('Collected that day') } },
+      },
+      topProducts: {
+        type: 'array', description: 'Most ordered in the last 30 days, cancelled and failed orders left out',
+        items: { type: 'object', properties: { productId: { type: 'string' }, name: { type: 'string' }, sku: { type: 'string' }, quantity: { type: 'integer' }, salesPaise: money('Line totals') } },
+      },
     },
   },
 };
@@ -914,6 +940,8 @@ const paths: Record<string, Record<string, Json>> = {
         todayOrders: 6, pendingOrders: 3, outForDeliveryOrders: 1, deliveredToday: 2,
         todayRevenuePaise: 184500, cashCollectedTodayPaise: 92000, cashPendingPaise: 41500, deliveredUnpaidOrders: 1, lowStockCount: 2,
         ordersByStatus: { PLACED: 1, CONFIRMED: 1, PACKED: 1, OUT_FOR_DELIVERY: 1, DELIVERED: 2, CANCELLED: 0, DELIVERY_FAILED: 0 },
+        dailySales: [{ day: '2026-11-04', orders: 6, delivered: 2, revenuePaise: 184500, collectedPaise: 92000 }],
+        topProducts: [{ productId: 'prod_1', name: 'Classmate Notebook A4', sku: 'STN-001', quantity: 14, salesPaise: 86800 }],
         recentOrders: [exampleAdminOrderItem],
         lowStockProducts: [{ id: PRODUCT_ID, name: exampleProduct.name, sku: exampleProduct.sku, stockQuantity: 6, reservedQuantity: 2, lowStockThreshold: 5, availableQuantity: 4 }],
       },
@@ -925,9 +953,17 @@ const paths: Record<string, Record<string, Json>> = {
   '/admin/orders': {
     get: operation({
       tag: 'Admin: Orders', summary: 'List and search orders', security: 'admin',
-      parameters: queryParameters(listOrdersQuerySchema, { page: 1, limit: 25, status: 'PLACED', paymentStatus: 'PENDING', search: 'Asha', from: '2026-11-01', to: '2026-11-04' }),
+      parameters: queryParameters(listOrdersQuerySchema, { page: 1, limit: 25, status: 'PLACED', paymentStatus: 'PENDING', search: 'Asha', from: '2026-11-01', to: '2026-11-04', closedBy: 'rejected', area: 'Gandhi Nagar', city: 'Jaipur', pincode: '302015' }),
       data: page(ref('AdminOrderListItem')), example: { items: [exampleAdminOrderItem], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } },
       errors: [400, 401],
+    }),
+  },
+  '/admin/orders/locations': {
+    get: operation({
+      tag: 'Admin: Orders', summary: 'Areas, cities and pincodes found on orders', security: 'admin',
+      data: { type: 'object', properties: { areas: { type: 'array', items: { type: 'string' } }, cities: { type: 'array', items: { type: 'string' } }, pincodes: { type: 'array', items: { type: 'string' } } } },
+      example: { areas: ['Gandhi Nagar'], cities: ['Jaipur'], pincodes: ['302015'] },
+      errors: [401],
     }),
   },
   '/admin/orders/{id}': {
@@ -960,6 +996,16 @@ const paths: Record<string, Record<string, Json>> = {
       errors: [400, 401, 404, [409, 'PAYMENT_NOT_ALLOWED', 'Cash can only be collected once the order is out for delivery.']],
     }),
   },
+  '/admin/orders/{id}/undo-collection': {
+    post: operation({
+      tag: 'Admin: Orders', summary: 'Undo cash marked collected by mistake (super admin)', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
+      body: jsonBody('POST /admin/orders/{id}/undo-collection', reopenDeliveryBodySchema, {
+        valid: { summary: 'Reason is required', value: { reason: 'Marked collected by mistake; no cash received yet' } },
+      }),
+      data: ref('AdminOrder'), example: { ...exampleAdminOrderDetail, paymentStatus: 'PENDING' }, errors: [400, 401, 403, 404, 409],
+    }),
+  },
+
   '/admin/orders/{id}/reopen-delivery': {
     post: operation({
       tag: 'Admin: Orders', summary: 'Undo a mistaken "delivered" (super admin)', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
@@ -1029,7 +1075,7 @@ const paths: Record<string, Record<string, Json>> = {
     get: operation({ tag: 'Admin: Categories', summary: 'List categories (inactive included)', security: 'admin', data: { type: 'array', items: ref('AdminCategory') }, example: [exampleAdminCategory], errors: [401] }),
     post: operation({
       tag: 'Admin: Categories', summary: 'Create a category', security: 'admin', status: 201, okDescription: 'Created',
-      description: 'Categories are data, so new ones appear in the app without a release. Only one level of subcategories is allowed.',
+      description: 'Categories are data, so new ones appear in the app without a release. Categories nest up to 10 levels deep (Stationery > Colors > Wax Color).',
       body: jsonBody('POST /admin/categories', createCategoryBodySchema, {
         top: { summary: 'Top-level category', value: { name: 'Gift Items', description: 'Gifts for every occasion', displayOrder: 2 } },
         sub: { summary: 'Subcategory', value: { name: 'Greeting Cards', slug: 'greeting-cards', parentId: CATEGORY_ID, displayOrder: 1, isActive: true } },

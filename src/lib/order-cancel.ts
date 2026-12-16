@@ -1,0 +1,41 @@
+/**
+ * Who closed a cancelled order, worked out from its status history (so it also covers orders
+ * cancelled before this was shown):
+ *  - CUSTOMER: the customer cancelled it (the history entry has no admin).
+ *  - REJECTED: the shop turned it down before ever confirming it.
+ *  - SHOP: the shop cancelled it after confirming.
+ * Null while the order is not cancelled.
+ */
+export type CancelledBy = 'CUSTOMER' | 'REJECTED' | 'SHOP';
+
+interface HistoryEntry {
+  status: string;
+  adminUserId: string | null;
+}
+
+export function cancelledBy(orderStatus: string, history: HistoryEntry[]): CancelledBy | null {
+  if (orderStatus !== 'CANCELLED') return null;
+  const index = history.findLastIndex((entry) => entry.status === 'CANCELLED');
+  if (index < 0) return null;
+  if (history[index]?.adminUserId == null) return 'CUSTOMER';
+  return history.some((entry) => entry.status === 'CONFIRMED') ? 'SHOP' : 'REJECTED';
+}
+
+interface ReturnLike {
+  status: 'REQUESTED' | 'APPROVED' | 'REJECTED' | 'COMPLETED';
+  kind: 'RETURN_ONLY' | 'REFUND_ONLY' | 'RETURN_REFUND';
+  approvedAmountPaise: number | null;
+}
+
+/** What the lists show about an order's return and refund cases. */
+export function returnSummary(cases: ReturnLike[]) {
+  const count = (status: ReturnLike['status']) => cases.filter((row) => row.status === status).length;
+  const requested = count('REQUESTED');
+  const approved = count('APPROVED');
+  const completed = count('COMPLETED');
+  const refundedPaise = cases.filter((row) => row.status === 'COMPLETED').reduce((sum, row) => sum + (row.approvedAmountPaise ?? 0), 0);
+  const awaitingPayoutPaise = cases.filter((row) => row.status === 'APPROVED').reduce((sum, row) => sum + (row.approvedAmountPaise ?? 0), 0);
+  // The one state worth a badge: what still needs the shop, then what happened.
+  const state = requested > 0 ? 'REQUESTED' : approved > 0 ? 'APPROVED' : completed > 0 ? 'COMPLETED' : cases.length > 0 ? 'REJECTED' : null;
+  return { total: cases.length, requested, approved, completed, refundedPaise, awaitingPayoutPaise, state };
+}

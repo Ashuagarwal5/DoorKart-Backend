@@ -64,6 +64,10 @@ const productFields = {
   isActive: z.boolean(),
   /** Keep selling at zero stock. Only for ordinary products: a combo's stock comes from its contents. */
   allowBackorder: z.boolean(),
+  /** A timed sale: all three together, or all null for none. Checked as a group below. */
+  salePricePaise: paise.nullable(),
+  saleStartsAt: z.iso.datetime({ offset: true }).nullable().transform((value) => (value === null ? null : new Date(value))),
+  saleEndsAt: z.iso.datetime({ offset: true }).nullable().transform((value) => (value === null ? null : new Date(value))),
   /** Purchase cost of one unit. Admin-only: used for margins, never shown to customers. */
   procurementCostPaise: paise.nullable(),
   gstRatePercent: z
@@ -89,6 +93,31 @@ const productFields = {
     .array(imageSchema)
     .max(10)
     .refine((items) => items.filter((item) => item.mediaType === 'VIDEO').length <= 3, 'Add at most 3 videos'),
+};
+
+const MAX_SALE_DAYS = 366;
+
+type SaleInput = { salePricePaise?: number | null; saleStartsAt?: Date | null; saleEndsAt?: Date | null; sellingPricePaise?: number };
+
+/** A sale is a price and both ends, together; it must end after it starts and not run for years. */
+function saleProblem(body: SaleInput): { path: string; message: string } | null {
+  const parts = [body.salePricePaise, body.saleStartsAt, body.saleEndsAt];
+  if (parts.every((part) => part === undefined)) return null;
+  if (parts.some((part) => part === undefined)) return { path: 'salePricePaise', message: 'Send the sale price, start and end together' };
+  if (parts.every((part) => part === null)) return null;
+  if (parts.some((part) => part === null)) return { path: 'salePricePaise', message: 'A sale needs a price, a start and an end' };
+  const start = body.saleStartsAt as Date;
+  const end = body.saleEndsAt as Date;
+  if (end <= start) return { path: 'saleEndsAt', message: 'The sale must end after it starts' };
+  if (end.getTime() - start.getTime() > MAX_SALE_DAYS * 86_400_000) return { path: 'saleEndsAt', message: `A sale can run for at most ${MAX_SALE_DAYS} days` };
+  if (body.sellingPricePaise !== undefined && (body.salePricePaise as number) >= body.sellingPricePaise) {
+    return { path: 'salePricePaise', message: 'The sale price must be lower than the regular selling price' };
+  }
+  return null;
+}
+const saleRefinement = (body: SaleInput, context: z.RefinementCtx) => {
+  const problem = saleProblem(body);
+  if (problem) context.addIssue({ code: 'custom', path: [problem.path], message: problem.message });
 };
 
 /** A selling price above the MRP is almost always a typo, so it is rejected. */
@@ -117,6 +146,9 @@ export const createProductBodySchema = z
     isNew: productFields.isNew.default(false),
     isActive: productFields.isActive.default(true),
     allowBackorder: productFields.allowBackorder.default(false),
+    salePricePaise: productFields.salePricePaise.default(null),
+    saleStartsAt: productFields.saleStartsAt.default(null),
+    saleEndsAt: productFields.saleEndsAt.default(null),
     procurementCostPaise: productFields.procurementCostPaise.default(null),
     gstRatePercent: productFields.gstRatePercent.default(null),
     hsnCode: productFields.hsnCode.default(null),
@@ -131,6 +163,7 @@ export const createProductBodySchema = z
     message: 'A combo cannot take backorders: its stock comes from its contents',
   })
   .refine((body) => body.sellingPricePaise <= body.mrpPaise, sellingPriceWithinMrp)
+  .superRefine(saleRefinement)
   .refine(body => body.kind === 'COMBO' ? Boolean(body.comboComponents) && body.stockQuantity === 0 : body.comboComponents === undefined, {path:['comboComponents'],message:'Combos require contents and zero opening stock. Ordinary products cannot have combo contents.'});
 
 /**
@@ -153,6 +186,9 @@ export const updateProductBodySchema = z
     isNew: productFields.isNew,
     isActive: productFields.isActive,
     allowBackorder: productFields.allowBackorder,
+    salePricePaise: productFields.salePricePaise,
+    saleStartsAt: productFields.saleStartsAt,
+    saleEndsAt: productFields.saleEndsAt,
     procurementCostPaise: productFields.procurementCostPaise,
     gstRatePercent: productFields.gstRatePercent,
     hsnCode: productFields.hsnCode,
@@ -170,12 +206,13 @@ export const updateProductBodySchema = z
       body.sellingPricePaise === undefined ||
       body.sellingPricePaise <= body.mrpPaise,
     sellingPriceWithinMrp
-  );
+  )
+  .superRefine(saleRefinement);
 
 type CreateProductParsed = z.infer<typeof createProductBodySchema>;
 /** Fields added after the first release; scripts that create products may leave them out. */
 type OptionalCreateField =
-  | 'allowBackorder' | 'procurementCostPaise' | 'gstRatePercent' | 'hsnCode'
+  | 'allowBackorder' | 'salePricePaise' | 'saleStartsAt' | 'saleEndsAt' | 'procurementCostPaise' | 'gstRatePercent' | 'hsnCode'
   | 'weightGrams' | 'lengthMm' | 'widthMm' | 'heightMm';
 export type CreateProductBody = Omit<CreateProductParsed, 'kind' | OptionalCreateField> &
   Partial<Pick<CreateProductParsed, OptionalCreateField>> & { kind?: 'STANDARD' | 'COMBO' };
@@ -192,6 +229,21 @@ export const listProductsQuerySchema = z.object({
   isActive: booleanFlag.optional(),
   /** Only products whose available stock has reached their low-stock threshold. */
   lowStock: booleanFlag.optional(),
+  /** Only products with nothing left to sell (available stock of zero or less), or only those that still have some. */
+  outOfStock: booleanFlag.optional(),
+  /** Only products that open orders are holding units of, or only those that are not. */
+  hasReserved: booleanFlag.optional(),
+  /** Only featured products, or only those that are not. */
+  featured: booleanFlag.optional(),
+  /** Only products with a timed sale running right now, or only those without. */
+  onSale: booleanFlag.optional(),
+  /** Only products with no picture yet, or only those that have one. */
+  noImage: booleanFlag.optional(),
+  /** Selling price range in paise (the regular price, not a sale price). */
+  minPrice: z.coerce.number().int().min(0).max(100_000_000).optional(),
+  maxPrice: z.coerce.number().int().min(0).max(100_000_000).optional(),
+  /** Newest first when omitted. The stock sorts use units on hand; "available_asc" puts the emptiest shelves first. */
+  sort: z.enum(['newest', 'oldest', 'name_asc', 'name_desc', 'price_asc', 'price_desc', 'stock_asc', 'stock_desc', 'available_asc']).optional(),
 });
 
 export type ListProductsQuery = z.infer<typeof listProductsQuerySchema>;

@@ -86,6 +86,16 @@ describe('GET /api/v1/admin/dashboard', () => {
       CANCELLED: 1,
       DELIVERY_FAILED: 0,
     });
+    // The trend's last day is today and agrees with the headline figures.
+    expect(data.dailySales).toHaveLength(30);
+    expect(data.dailySales.at(-1)).toMatchObject({
+      orders: data.todayOrders,
+      delivered: data.deliveredToday,
+      revenuePaise: data.todayRevenuePaise,
+      collectedPaise: data.cashCollectedTodayPaise,
+    });
+    // Cancelled order G is not counted as sold: 6 pencil orders and 1 notebook remain.
+    expect(data.topProducts.map((product: { quantity: number }) => product.quantity)).toEqual([6, 1]);
     // Revenue and cash are not the same figure, and neither is derived from the other.
     expect(data.todayRevenuePaise).not.toBe(data.cashCollectedTodayPaise);
   });

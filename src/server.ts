@@ -7,6 +7,12 @@ const server = createApp().listen(env.port, () => {
   console.log(`DoorKart API listening on http://localhost:${env.port} (${env.nodeEnv})`);
 });
 
+// The admin panel's proxy keeps connections open and reuses them. Node closes an idle one after 5
+// seconds, and a request sent on a connection closed that instant fails with a bare 500 (it showed
+// up as "the server had a problem" on uploads). Keeping them open longer than the proxy does avoids it.
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
+
 // Delivers queued push notifications; safe with several instances (rows are leased).
 startNotificationWorker();
 

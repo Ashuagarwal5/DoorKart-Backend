@@ -3,6 +3,7 @@ import { AppError, conflict, notFound } from '../../../lib/errors.js';
 import { isUniqueViolation } from '../../../lib/prisma-errors.js';
 import { prisma } from '../../../lib/prisma.js';
 import { slugify } from '../../../lib/slug.js';
+import { depthOf, descendantIds, loadCategoryNodes, MAX_CATEGORY_DEPTH, subtreeHeight } from '../../../lib/category-tree.js';
 import type { CreateCategoryBody, UpdateCategoryBody } from './admin-categories.schemas.js';
 
 const categoryArgs = {
@@ -25,6 +26,8 @@ function toAdminCategory(category: CategoryWithCount) {
     isActive: category.isActive,
     parentId: category.parentId,
     parentName: category.parent?.name ?? null,
+    depth: 1,
+    path: [category.name] as string[],
     childCount: category._count.children,
     productCount: category._count.products,
     createdAt: category.createdAt,
@@ -43,8 +46,8 @@ async function assertSlugFree(slug: string, exceptId?: string) {
 }
 
 /**
- * A category may sit under a top-level category only (two levels: Toys > Soft Toys), and a
- * category that already has children cannot itself become a child.
+ * A category may sit under any other category, as deep as MAX_CATEGORY_DEPTH levels, but never
+ * under itself or one of its own subcategories (that would be a loop).
  */
 async function assertValidParent(parentId: string, selfId?: string) {
   if (selfId && parentId === selfId) {
@@ -52,16 +55,18 @@ async function assertValidParent(parentId: string, selfId?: string) {
   }
   const parent = await prisma.category.findUnique({
     where: { id: parentId },
-    select: { parentId: true, isActive: true },
+    select: { isActive: true },
   });
   if (!parent) {
     throw notFound('CATEGORY_NOT_FOUND', 'The parent category does not exist.');
   }
-  if (parent.parentId !== null) {
-    throw conflict('CATEGORY_TOO_DEEP', 'Categories can only be nested one level deep. Choose a top-level category as the parent.');
+  const nodes = await loadCategoryNodes();
+  if (selfId && descendantIds(selfId, nodes).includes(parentId)) {
+    throw new AppError(400, 'INVALID_PARENT', 'A category cannot be placed under one of its own subcategories.');
   }
-  if (selfId && (await prisma.category.count({ where: { parentId: selfId } })) > 0) {
-    throw conflict('CATEGORY_HAS_CHILDREN', 'This category has subcategories, so it cannot be placed under another category.');
+  const below = selfId ? subtreeHeight(selfId, nodes) : 1;
+  if (depthOf(parentId, nodes) + below > MAX_CATEGORY_DEPTH) {
+    throw conflict('CATEGORY_TOO_DEEP', `Categories can be nested up to ${MAX_CATEGORY_DEPTH} levels deep.`);
   }
   return parent;
 }
@@ -72,7 +77,22 @@ export async function listCategories() {
     ...categoryArgs,
     orderBy: [{ displayOrder: 'asc' }, { name: 'asc' }],
   });
-  return categories.map(toAdminCategory);
+  const rows = categories.map(toAdminCategory);
+  // Work out each category's depth and its path of names (Stationery > Colors > Wax Color).
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  for (const row of rows) {
+    const path = [row.name];
+    let parent = row.parentId ? byId.get(row.parentId) : undefined;
+    let guard = 0;
+    while (parent && guard < 50) {
+      path.unshift(parent.name);
+      parent = parent.parentId ? byId.get(parent.parentId) : undefined;
+      guard += 1;
+    }
+    row.path = path;
+    row.depth = path.length;
+  }
+  return rows;
 }
 
 export async function createCategory(body: CreateCategoryBody) {
@@ -138,7 +158,8 @@ export async function updateCategory(id: string, body: UpdateCategoryBody) {
     // Hiding a category hides its subcategories too, so the shop never lists a child under a hidden parent.
     const updated = await prisma.$transaction(async (tx) => {
       if (body.isActive === false) {
-        await tx.category.updateMany({ where: { parentId: id }, data: { isActive: false } });
+        const ids = descendantIds(id, await loadCategoryNodes());
+        await tx.category.updateMany({ where: { id: { in: ids } }, data: { isActive: false } });
       }
       return tx.category.update({ where: { id }, data: body, ...categoryArgs });
     });

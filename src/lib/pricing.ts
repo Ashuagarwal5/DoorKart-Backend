@@ -58,3 +58,25 @@ export function calculateOrderTotals(lines: PricedLine[], rule: DeliveryRule): O
     grandTotalPaise: assertPaise(subtotalPaise + deliveryChargePaise - discountPaise, 'Grand total'),
   };
 }
+
+type SaleFields = {
+  sellingPricePaise: number;
+  salePricePaise: number | null;
+  saleStartsAt: Date | null;
+  saleEndsAt: Date | null;
+};
+
+export type SaleStatus = 'NONE' | 'SCHEDULED' | 'ACTIVE' | 'ENDED';
+
+/** Where a product's timed sale stands at `now`. A sale that is not below the regular price counts as none. */
+export function saleStatus(product: SaleFields, now: Date = new Date()): SaleStatus {
+  if (product.salePricePaise === null || product.saleStartsAt === null || product.saleEndsAt === null) return 'NONE';
+  if (product.salePricePaise >= product.sellingPricePaise) return 'NONE';
+  if (now < product.saleStartsAt) return 'SCHEDULED';
+  return now < product.saleEndsAt ? 'ACTIVE' : 'ENDED';
+}
+
+/** What one unit costs a customer right now: the sale price during a sale, otherwise the regular price. */
+export function currentPricePaise(product: SaleFields, now: Date = new Date()): number {
+  return saleStatus(product, now) === 'ACTIVE' ? (product.salePricePaise as number) : product.sellingPricePaise;
+}

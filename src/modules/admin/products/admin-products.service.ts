@@ -2,6 +2,8 @@ import { offerInclude, offerAvailability, offerDetails } from '../../catalog/pro
 import { validateComponents } from './product-packs.js';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { AppError, conflict, notFound } from '../../../lib/errors.js';
+import { descendantIds, loadCategoryNodes, loadCategoryPaths, withCategoryPath } from '../../../lib/category-tree.js';
+import { saleStatus } from '../../../lib/pricing.js';
 import { pageArgs, pageResult } from '../../../lib/pagination.js';
 import { isUniqueViolation } from '../../../lib/prisma-errors.js';
 import { prisma } from '../../../lib/prisma.js';
@@ -44,6 +46,11 @@ function toAdminProduct(product: ProductWithRelations) {
     sku: product.sku,
     mrpPaise: product.mrpPaise,
     sellingPricePaise: product.sellingPricePaise,
+    salePricePaise: product.salePricePaise,
+    saleStartsAt: product.saleStartsAt,
+    saleEndsAt: product.saleEndsAt,
+    // NONE, SCHEDULED, ACTIVE or ENDED, worked out now rather than stored.
+    saleStatus: saleStatus(product),
     stockQuantity: product.stockQuantity,
     reservedQuantity: product.reservedQuantity,
     availableQuantity,
@@ -145,13 +152,23 @@ function imageRows(images: CreateProductBody['images']) {
 }
 
 export async function listProducts(query: ListProductsQuery) {
+  // Choosing a category also lists the products of every subcategory below it.
+  const categoryIds = query.categoryId ? descendantIds(query.categoryId, await loadCategoryNodes()) : undefined;
   const where: Prisma.ProductWhereInput = {
     ...(query.kind ? { kind: query.kind } : {}),
-    ...(query.categoryId
-      ? { category: { OR: [{ id: query.categoryId }, { parentId: query.categoryId }] } }
-      : {}),
+    ...(categoryIds ? { categoryId: { in: categoryIds } } : {}),
     ...(query.brand ? { brand: { equals: query.brand, mode: 'insensitive' as const } } : {}),
     ...(query.isActive === undefined ? {} : { isActive: query.isActive }),
+    ...(query.featured === undefined ? {} : { isFeatured: query.featured }),
+    ...(query.noImage === undefined ? {} : { images: query.noImage ? { none: {} } : { some: {} } }),
+    ...(query.minPrice === undefined && query.maxPrice === undefined
+      ? {}
+      : { sellingPricePaise: { ...(query.minPrice === undefined ? {} : { gte: query.minPrice }), ...(query.maxPrice === undefined ? {} : { lte: query.maxPrice }) } }),
+    ...(query.onSale === undefined
+      ? {}
+      : query.onSale
+        ? { salePricePaise: { not: null }, saleStartsAt: { lte: new Date() }, saleEndsAt: { gt: new Date() } }
+        : { NOT: { salePricePaise: { not: null }, saleStartsAt: { lte: new Date() }, saleEndsAt: { gt: new Date() } } }),
     ...(query.search
       ? {
           OR: [
@@ -163,31 +180,61 @@ export async function listProducts(query: ListProductsQuery) {
       : {}),
   };
 
-  // "Low stock" compares two columns (stock - reserved against the threshold), which the
+  // Stock figures compare two columns (stock - reserved against a threshold or zero), which the
   // query builder cannot express, so the matching ids come from SQL.
+  const idFilters: Prisma.ProductWhereInput[] = [];
+  const byIds = (ids: string[], wanted: boolean): Prisma.ProductWhereInput => ({ id: wanted ? { in: ids } : { notIn: ids } });
   if (query.lowStock !== undefined) {
     const rows = await prisma.$queryRaw<{ id: string }[]>`
       SELECT "id" FROM "Product"
       WHERE "kind" = 'STANDARD' AND ("stockQuantity" - "reservedQuantity") <= "lowStockThreshold"
     `;
-    const ids = rows.map((row) => row.id);
-    where.id = query.lowStock ? { in: ids } : { notIn: ids };
+    idFilters.push(byIds(rows.map((row) => row.id), query.lowStock));
   }
+  if (query.outOfStock !== undefined) {
+    const rows = await prisma.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "Product"
+      WHERE "kind" = 'STANDARD' AND ("stockQuantity" - "reservedQuantity") <= 0
+    `;
+    idFilters.push(byIds(rows.map((row) => row.id), query.outOfStock));
+  }
+  if (query.hasReserved !== undefined) {
+    const rows = await prisma.$queryRaw<{ id: string }[]>`SELECT "id" FROM "Product" WHERE "reservedQuantity" > 0`;
+    idFilters.push(byIds(rows.map((row) => row.id), query.hasReserved));
+  }
+  if (idFilters.length > 0) where.AND = idFilters;
 
-  const [total, products] = await Promise.all([
-    prisma.product.count({ where }),
-    prisma.product.findMany({
-      where,
-      include: productInclude,
-      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-      ...pageArgs(query),
-    }),
-  ]);
-  return pageResult(products.map(toAdminProduct), total, query);
+  const total = await prisma.product.count({ where });
+  let products: ProductWithRelations[];
+  if (query.sort === 'available_asc') {
+    // Available units are a difference of two columns, so the order is worked out here: a shop's
+    // catalogue is small, and only the ids and two numbers are read for every match.
+    const rows = await prisma.product.findMany({ where, select: { id: true, stockQuantity: true, reservedQuantity: true } });
+    const { skip, take } = pageArgs(query);
+    const pageIds = rows
+      .sort((x, y) => x.stockQuantity - x.reservedQuantity - (y.stockQuantity - y.reservedQuantity) || x.id.localeCompare(y.id))
+      .slice(skip, skip + take)
+      .map((row) => row.id);
+    const loaded = await prisma.product.findMany({ where: { id: { in: pageIds } }, include: productInclude });
+    products = pageIds.map((id) => loaded.find((product) => product.id === id)).filter((product): product is ProductWithRelations => product !== undefined);
+  } else {
+    const orderBy: Prisma.ProductOrderByWithRelationInput[] =
+      query.sort === 'name_asc' ? [{ name: 'asc' }, { id: 'asc' }]
+      : query.sort === 'name_desc' ? [{ name: 'desc' }, { id: 'asc' }]
+      : query.sort === 'price_asc' ? [{ sellingPricePaise: 'asc' }, { id: 'asc' }]
+      : query.sort === 'price_desc' ? [{ sellingPricePaise: 'desc' }, { id: 'asc' }]
+      : query.sort === 'oldest' ? [{ createdAt: 'asc' }, { id: 'asc' }]
+      : query.sort === 'stock_asc' ? [{ stockQuantity: 'asc' }, { id: 'asc' }]
+      : query.sort === 'stock_desc' ? [{ stockQuantity: 'desc' }, { id: 'asc' }]
+      : [{ createdAt: 'desc' }, { id: 'asc' }];
+    products = await prisma.product.findMany({ where, include: productInclude, orderBy, ...pageArgs(query) });
+  }
+  const paths = await loadCategoryPaths();
+  return pageResult(products.map((product) => withCategoryPath(toAdminProduct(product), paths)), total, query);
 }
 
-export async function getProduct(id: string): Promise<AdminProduct> {
-  return toAdminProduct(await loadProduct(id));
+export async function getProduct(id: string) {
+  return withCategoryPath(toAdminProduct(await loadProduct(id)), await loadCategoryPaths());
 }
 
 export async function createProduct(body: CreateProductBody, admin: AdminContext) {
@@ -215,6 +262,9 @@ export async function createProduct(body: CreateProductBody, admin: AdminContext
         sku: body.sku,
         mrpPaise: body.mrpPaise,
         sellingPricePaise: body.sellingPricePaise,
+        salePricePaise: body.salePricePaise ?? null,
+        saleStartsAt: body.saleStartsAt ?? null,
+        saleEndsAt: body.saleEndsAt ?? null,
         stockQuantity: body.stockQuantity,
         lowStockThreshold: body.lowStockThreshold,
         isFeatured: body.isFeatured,
@@ -246,7 +296,7 @@ export async function createProduct(body: CreateProductBody, admin: AdminContext
       include: productInclude,
     });
     });
-    return toAdminProduct(created);
+    return withCategoryPath(toAdminProduct(created), await loadCategoryPaths());
   } catch (error) {
     return translateUniqueViolation(error);
   }
@@ -303,6 +353,17 @@ export async function updateProduct(id: string, body: UpdateProductBody) {
       // Recheck partial price updates after locking, including concurrent edits.
       const current = await tx.product.findUniqueOrThrow({where:{id}});
       if ((fields.sellingPricePaise ?? current.sellingPricePaise) > (fields.mrpPaise ?? current.mrpPaise)) throw conflict('INVALID_PRICE','Selling price cannot exceed MRP.');
+      // A sale price must stay below the regular price, also when only the regular price is edited.
+      // A sale that is already over cannot stop a price cut: it is dropped instead, because left
+      // in place it would no longer be below the regular price.
+      const salePrice = fields.salePricePaise !== undefined ? fields.salePricePaise : current.salePricePaise;
+      let dropOldSale = false;
+      if (salePrice !== null && salePrice >= (fields.sellingPricePaise ?? current.sellingPricePaise)) {
+        dropOldSale = fields.salePricePaise === undefined && current.saleEndsAt !== null && current.saleEndsAt <= new Date();
+        if (!dropOldSale) {
+          throw conflict('INVALID_SALE_PRICE', 'The sale price must be lower than the regular selling price. Change or end the sale first.');
+        }
+      }
       // Orders already taken beyond stock must be covered before backorders can stop.
       if (fields.allowBackorder === false && current.reservedQuantity > current.stockQuantity) {
         throw conflict(
@@ -311,7 +372,7 @@ export async function updateProduct(id: string, body: UpdateProductBody) {
           { stockQuantity: current.stockQuantity, reservedQuantity: current.reservedQuantity }
         );
       }
-      await tx.product.update({ where: { id }, data: fields });
+      await tx.product.update({ where: { id }, data: dropOldSale ? { ...fields, salePricePaise: null, saleStartsAt: null, saleEndsAt: null } : fields });
       if (images !== undefined) {
         await tx.productImage.deleteMany({ where: { productId: id } });
         await tx.productImage.createMany({
@@ -390,4 +451,15 @@ export async function adjustInventory(
   });
 
   return getProduct(id);
+}
+
+/** Every brand used by any product (inactive ones too), for the brand filter. */
+export async function listBrands() {
+  const rows = await prisma.product.findMany({
+    where: { brand: { not: null } },
+    distinct: ['brand'],
+    select: { brand: true },
+    orderBy: { brand: 'asc' },
+  });
+  return rows.map((row) => row.brand as string);
 }

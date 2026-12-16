@@ -12,15 +12,21 @@ import {
 import {
   changeOrderStatus,
   getOrderDetail,
+  listOrderLocations,
   listOrders,
   recordPayment,
   reopenDeliveredOrder,
+  undoCashCollection,
 } from './admin-orders.service.js';
 
 export const adminOrdersRouter = Router();
 
 adminOrdersRouter.get('/', async (req, res) => {
   sendSuccess(res, await listOrders(listOrdersQuerySchema.parse(req.query)));
+});
+
+adminOrdersRouter.get('/locations', async (_req, res) => {
+  sendSuccess(res, await listOrderLocations());
 });
 
 adminOrdersRouter.get('/:id', async (req, res) => {
@@ -38,6 +44,13 @@ adminOrdersRouter.patch('/:id/payment', async (req, res) => {
   const { id } = idParamsSchema.parse(req.params);
   const body = recordPaymentBodySchema.parse(req.body);
   sendSuccess(res, await recordPayment(id, body.paymentStatus, body.note, getAdmin(res)));
+});
+
+/** Fixes cash marked collected by mistake. Super admin only; a reason is required. */
+adminOrdersRouter.post('/:id/undo-collection', requireRole('SUPER_ADMIN'), async (req, res) => {
+  const { id } = idParamsSchema.parse(req.params);
+  const body = reopenDeliveryBodySchema.parse(req.body);
+  sendSuccess(res, await undoCashCollection(id, body.reason, getAdmin(res)));
 });
 
 /** Fixes an order marked delivered by mistake. Super admin only; a reason is required. */

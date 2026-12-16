@@ -1,5 +1,5 @@
-import { Router } from 'express';
-import { rateLimit } from 'express-rate-limit';
+import { type RequestHandler, Router } from 'express';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
 import { normalizeEmail } from '../../../lib/email.js';
@@ -19,7 +19,10 @@ import {
 
 export type LoginRateLimit = { limit: number; windowMs: number };
 
-/** 10 failed attempts per address per 15 minutes. Successful logins are not counted. */
+/**
+ * 10 failed attempts per address and email per 15 minutes, and ten times that per address over
+ * all emails. Successful logins are not counted.
+ */
 export const DEFAULT_LOGIN_RATE_LIMIT: LoginRateLimit = { limit: 10, windowMs: 15 * 60 * 1000 };
 
 export const loginBodySchema = z.strictObject({
@@ -41,17 +44,29 @@ const invalidCredentials = () =>
 export function createAdminAuthRouter(loginRateLimit: LoginRateLimit) {
   const router = Router();
 
-  const loginLimiter = rateLimit({
+  const loginLimiterOptions = {
     windowMs: loginRateLimit.windowMs,
-    limit: loginRateLimit.limit,
-    standardHeaders: 'draft-7',
+    standardHeaders: 'draft-7' as const,
     legacyHeaders: false,
     skipSuccessfulRequests: true,
-    handler: (_req, _res, next) =>
-      next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many sign-in attempts. Try again later.')),
+    handler: ((_req, _res, next) =>
+      next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many sign-in attempts. Try again later.'))) as RequestHandler,
+  };
+  // Behind the admin panel's proxy every admin can share one address, so the strict limit is
+  // per email: guesses at one account do not lock out the others.
+  const loginLimiter = rateLimit({
+    ...loginLimiterOptions,
+    limit: loginRateLimit.limit,
+    keyGenerator: (req) => {
+      const email: unknown = (req.body as { email?: unknown } | undefined)?.email;
+      const account = typeof email === 'string' ? normalizeEmail(email).slice(0, 254) : '';
+      return `${ipKeyGenerator(req.ip ?? '')}|${account}`;
+    },
   });
+  // Bounds guessing spread across many emails from one address.
+  const addressLimiter = rateLimit({ ...loginLimiterOptions, limit: loginRateLimit.limit * 10 });
 
-  router.post('/login', loginLimiter, async (req, res) => {
+  router.post('/login', addressLimiter, loginLimiter, async (req, res) => {
     const body = loginBodySchema.parse(req.body);
     const email = normalizeEmail(body.email);
 

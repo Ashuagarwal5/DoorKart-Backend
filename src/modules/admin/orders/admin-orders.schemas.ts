@@ -18,6 +18,14 @@ export const listOrdersQuerySchema = z
     paymentStatus: z.enum(PaymentStatus).optional(),
     /** Order number, customer name or phone. */
     search: searchText,
+    /** Who closed a cancelled order, and when. */
+    closedBy: z.enum(['rejected', 'customer', 'shop']).optional(),
+    /** Orders with a return or refund case: any, or one in this state. */
+    returnStatus: z.enum(['any', 'REQUESTED', 'APPROVED', 'REJECTED', 'COMPLETED']).optional(),
+    /** Parts of the delivery address, matched whole. Area and city ignore case. */
+    area: searchText,
+    city: searchText,
+    pincode: searchText,
     /** First and last shop day (IST), YYYY-MM-DD, both inclusive. */
     from: shopDay.optional(),
     to: shopDay.optional(),

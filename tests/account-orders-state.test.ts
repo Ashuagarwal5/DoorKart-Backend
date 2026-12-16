@@ -9,7 +9,7 @@ function order(orderNumber: string): Order {
     orderNumber, customerName: 'Buyer', customerPhone: '9876543210',
     deliveryAddress: { addressLine1: '1 Road', addressLine2: null, landmark: null, area: 'Area', city: 'City', pincode: '226001' },
     items: [], subtotal: 100, deliveryCharge: 0, discount: 0, grandTotal: 100,
-    paymentMethod: 'COD', paymentStatus: 'PENDING', orderStatus: 'PLACED', statusHistory: [], createdAt: '2026-10-12T00:00:00.000Z',
+    paymentMethod: 'COD', paymentStatus: 'PENDING', orderStatus: 'PLACED', statusHistory: [], cancelledBy: null, createdAt: '2026-10-12T00:00:00.000Z',
   };
 }
 

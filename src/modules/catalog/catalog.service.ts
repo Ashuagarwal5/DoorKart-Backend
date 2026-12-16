@@ -1,6 +1,8 @@
 import { offerInclude, offerAvailability, offerDetails, readyUnits } from './product-offers.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { notFound } from '../../lib/errors.js';
+import { currentPricePaise, saleStatus } from '../../lib/pricing.js';
+import { descendantIds, loadCategoryNodes, loadCategoryPaths, withCategoryPath } from '../../lib/category-tree.js';
 import { prisma } from '../../lib/prisma.js';
 import type { ListProductsQuery } from './catalog.schemas.js';
 
@@ -29,7 +31,12 @@ function toPublicProduct(product: ProductWithRelations) {
     sku: product.sku,
     brand: product.brand,
     mrpPaise: product.mrpPaise,
-    sellingPricePaise: product.sellingPricePaise,
+    // What the customer pays right now: the sale price while a sale runs.
+    sellingPricePaise: currentPricePaise(product),
+    regularPricePaise: product.sellingPricePaise,
+    // Set only while a sale is running, so the app can show "Sale ends in ..." and count down.
+    salePricePaise: saleStatus(product) === 'ACTIVE' ? product.salePricePaise : null,
+    saleEndsAt: saleStatus(product) === 'ACTIVE' ? product.saleEndsAt : null,
     isFeatured: product.isFeatured,
     isNew: product.isNew,
     availableQuantity,
@@ -42,12 +49,48 @@ function toPublicProduct(product: ProductWithRelations) {
   };
 }
 
-const ORDER_BY: Record<ListProductsQuery['sort'], Prisma.ProductOrderByWithRelationInput[]> = {
+// Price sorts are not here: the price a customer pays depends on the clock (see findByPrice).
+const ORDER_BY: Record<'newest' | 'name_asc', Prisma.ProductOrderByWithRelationInput[]> = {
   newest: [{ createdAt: 'desc' }, { id: 'asc' }],
-  price_asc: [{ sellingPricePaise: 'asc' }, { id: 'asc' }],
-  price_desc: [{ sellingPricePaise: 'desc' }, { id: 'asc' }],
   name_asc: [{ name: 'asc' }, { id: 'asc' }],
 };
+
+/** Keeps products whose price right now (the sale price while a sale runs) is within the range. */
+function priceRange(minPrice: number | undefined, maxPrice: number | undefined, now: Date): Prisma.ProductWhereInput {
+  const range = {
+    ...(minPrice === undefined ? {} : { gte: minPrice }),
+    ...(maxPrice === undefined ? {} : { lte: maxPrice }),
+  };
+  return {
+    OR: [
+      { salePricePaise: range, saleStartsAt: { lte: now }, saleEndsAt: { gt: now } },
+      {
+        sellingPricePaise: range,
+        // No sale running: none set, not started yet, or already over.
+        OR: [{ salePricePaise: null }, { saleStartsAt: { gt: now } }, { saleEndsAt: { lte: now } }],
+      },
+    ],
+  };
+}
+
+/**
+ * One page sorted by the price a customer pays now. That price is not a column, so the order is
+ * worked out here: a shop's catalogue is small, and only the prices are read for every match.
+ */
+async function findByPrice(where: Prisma.ProductWhereInput, direction: 'price_asc' | 'price_desc', skip: number, take: number, now: Date) {
+  const rows = await prisma.product.findMany({
+    where,
+    select: { id: true, sellingPricePaise: true, salePricePaise: true, saleStartsAt: true, saleEndsAt: true },
+  });
+  const sign = direction === 'price_asc' ? 1 : -1;
+  const pageIds = rows
+    .map((row) => ({ id: row.id, price: currentPricePaise(row, now) }))
+    .sort((a, b) => sign * (a.price - b.price) || (a.id < b.id ? -1 : 1))
+    .slice(skip, skip + take)
+    .map((row) => row.id);
+  const found = await prisma.product.findMany({ where: { id: { in: pageIds } }, include: publicProductInclude });
+  return pageIds.flatMap((id) => found.filter((product) => product.id === id));
+}
 
 const activeProductWhere = {
   isActive: true,
@@ -82,22 +125,22 @@ export async function listBrands() {
 }
 
 export async function listProducts(query: ListProductsQuery) {
+  // A category also lists the products of every subcategory below it, at any depth.
+  let categoryIds: string[] | undefined;
+  if (query.category) {
+    const root = await prisma.category.findUnique({ where: { slug: query.category }, select: { id: true } });
+    categoryIds = root ? descendantIds(root.id, await loadCategoryNodes()) : [];
+  }
+  const now = new Date();
   const where: Prisma.ProductWhereInput = {
     ...activeProductWhere,
-    // A parent category also lists the products of its subcategories.
-    ...(query.category
-      ? { category: { isActive: true, OR: [{ slug: query.category }, { parent: { slug: query.category } }] } }
-      : {}),
+    ...(categoryIds ? { category: { isActive: true, id: { in: categoryIds } } } : {}),
     ...(query.brand ? { brand: { equals: query.brand, mode: 'insensitive' as const } } : {}),
     ...(query.ids ? { id: { in: query.ids } } : {}),
+    // Under AND, so it cannot collide with the search below, which also needs an OR.
     ...(query.minPrice === undefined && query.maxPrice === undefined
       ? {}
-      : {
-          sellingPricePaise: {
-            ...(query.minPrice === undefined ? {} : { gte: query.minPrice }),
-            ...(query.maxPrice === undefined ? {} : { lte: query.maxPrice }),
-          },
-        }),
+      : { AND: [priceRange(query.minPrice, query.maxPrice, now)] }),
     // Available = on hand minus reserved by open orders, compared column to column in the database.
 
     ...(query.featured === undefined ? {} : { isFeatured: query.featured }),
@@ -124,20 +167,24 @@ export async function listProducts(query: ListProductsQuery) {
     const availableIds = rows.map(r => r.id);
     where.id = {in: availableIds.filter(id => !query.ids || query.ids.includes(id))};
   }
+  const skip = (query.page - 1) * query.limit;
   const [total, products] = await Promise.all([
     prisma.product.count({ where }),
-    prisma.product.findMany({
-      where,
-      include: publicProductInclude,
-      // Every order ends with `id`, so ties never make pages overlap or skip rows.
-      orderBy: ORDER_BY[query.sort],
-      skip: (query.page - 1) * query.limit,
-      take: query.limit,
-    }),
+    query.sort === 'price_asc' || query.sort === 'price_desc'
+      ? findByPrice(where, query.sort, skip, query.limit, now)
+      : prisma.product.findMany({
+          where,
+          include: publicProductInclude,
+          // Every order ends with `id`, so ties never make pages overlap or skip rows.
+          orderBy: ORDER_BY[query.sort],
+          skip,
+          take: query.limit,
+        }),
   ]);
 
+  const paths = await loadCategoryPaths();
   return {
-    items: products.map(toPublicProduct),
+    items: products.map((product) => withCategoryPath(toPublicProduct(product), paths)),
     pagination: {
       page: query.page,
       limit: query.limit,
@@ -157,7 +204,7 @@ export async function getProduct(identifier: string) {
   if (!product) {
     throw notFound('PRODUCT_NOT_FOUND', 'This product does not exist or is no longer available.');
   }
-  return toPublicProduct(product);
+  return withCategoryPath(toPublicProduct(product), await loadCategoryPaths());
 }
 
 export async function listDeliveryAreas() {

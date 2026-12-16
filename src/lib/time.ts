@@ -23,6 +23,11 @@ export function shopDayRange(instant: Date): { start: Date; end: Date } {
   return { start, end: new Date(start.getTime() + DAY_MS) };
 }
 
+/** The shop calendar day containing `instant`, as YYYY-MM-DD. */
+export function shopDayKey(instant: Date): string {
+  return new Date(instant.getTime() + SHOP_UTC_OFFSET_MINUTES * MINUTE_MS).toISOString().slice(0, 10);
+}
+
 /** [start, end) covering shop days `fromDay` to `toDay` inclusive, each as YYYY-MM-DD. */
 export function shopDateRange(
   fromDay: string | undefined,

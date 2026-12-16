@@ -9,6 +9,7 @@ import {
   createTestBuyer,
   type Fixtures,
   getStock,
+  orderPayload,
   placeTestOrder,
   prisma,
   resetDatabase,
@@ -256,9 +257,66 @@ describe('admin products', () => {
     expect((await admin.get(`${PRODUCTS}?lowStock=false`)).body.data.items.map((item: { name: string }) => item.name)).toContain('Pencil Pack');
   });
 
+  it('filters by out of stock and reserved units, and sorts by stock', async () => {
+    await placeTestOrder(fixtures, [{ productId: fixtures.products.notebook.id, quantity: 6 }]);
+    const names = async (query: string) => (await admin.get(`${PRODUCTS}?${query}`)).body.data.items.map((item: { name: string }) => item.name);
+
+    expect(await names('outOfStock=true')).toEqual(['Teddy Bear']);
+    expect(await names('outOfStock=false')).not.toContain('Teddy Bear');
+    expect(await names('hasReserved=true')).toEqual(['Classmate Notebook']);
+    expect(await names('hasReserved=false')).not.toContain('Classmate Notebook');
+    expect(await names('outOfStock=true&hasReserved=true')).toEqual([]);
+
+    const emptiest = (await admin.get(`${PRODUCTS}?kind=STANDARD&sort=available_asc`)).body.data.items.map((item: { availableQuantity: number }) => item.availableQuantity);
+    expect([...emptiest].sort((x, y) => x - y)).toEqual(emptiest);
+    expect((await admin.get(`${PRODUCTS}?sort=available_asc&limit=2&page=2`)).body.data.items).toHaveLength(2);
+    const alphabetical = await names('sort=name_asc');
+    expect([...alphabetical].sort((x, y) => x.localeCompare(y))).toEqual(alphabetical);
+    const fewest = await admin.get(`${PRODUCTS}?sort=stock_asc`);
+    const stock = fewest.body.data.items.map((item: { stockQuantity: number }) => item.stockQuantity);
+    expect([...stock].sort((x, y) => x - y)).toEqual(stock);
+    expect((await admin.get(`${PRODUCTS}?sort=bogus`)).status).toBe(400);
+  });
+
   it('answers 404 for an unknown product', async () => {
     expect((await admin.get(`${PRODUCTS}/nope`)).status).toBe(404);
     expect((await admin.patch(`${PRODUCTS}/nope`).send({ name: 'x' })).status).toBe(404);
+  });
+});
+
+describe('admin product list filters', () => {
+  const names = async (query: string) =>
+    (await admin.get(`${PRODUCTS}?limit=100&${query}`)).body.data.items.map((p: { sku: string }) => p.sku);
+  const hours = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+
+  it('filters by featured, picture, running sale and price range, and sorts by price', async () => {
+    await admin.post(PRODUCTS).send(newProduct({ sku: 'F-1', name: 'Featured Pen', isFeatured: true, sellingPricePaise: 5000, mrpPaise: 6000, images: [{ url: 'https://example.test/a.jpg' }] })).expect(201);
+    await admin.post(PRODUCTS).send(newProduct({ sku: 'S-1', name: 'Sale Pen', sellingPricePaise: 9000, mrpPaise: 9000, salePricePaise: 7000, saleStartsAt: hours(-1), saleEndsAt: hours(5) })).expect(201);
+    await admin.post(PRODUCTS).send(newProduct({ sku: 'P-1', name: 'Plain Pen', sellingPricePaise: 30000, mrpPaise: 30000 })).expect(201);
+
+    expect(await names('featured=true')).toContain('F-1');
+    expect((await names('featured=true')).includes('S-1')).toBe(false);
+    expect(await names('onSale=true')).toEqual(['S-1']);
+    expect((await names('onSale=false')).includes('S-1')).toBe(false);
+    expect(await names('noImage=false')).toContain('F-1');
+    expect((await names('noImage=true')).includes('F-1')).toBe(false);
+    expect(await names('minPrice=8000&maxPrice=10000')).toContain('S-1');
+    expect(await names('minPrice=8000&maxPrice=10000')).not.toContain('P-1');
+
+    const asc = await names('sort=price_asc');
+    expect(asc.indexOf('F-1')).toBeLessThan(asc.indexOf('S-1'));
+    expect(asc.indexOf('S-1')).toBeLessThan(asc.indexOf('P-1'));
+    const desc = await names('sort=price_desc');
+    expect(desc.indexOf('P-1')).toBeLessThan(desc.indexOf('F-1'));
+  });
+
+  it('lists every brand, inactive products included', async () => {
+    await admin.post(PRODUCTS).send(newProduct({ sku: 'B-1', name: 'Zeta Pen', brand: 'Zeta' })).expect(201);
+    const hidden = await admin.post(PRODUCTS).send(newProduct({ sku: 'B-2', name: 'Alpha Pen', brand: 'Alpha' }));
+    await admin.patch(`${PRODUCTS}/${hidden.body.data.id}`).send({ isActive: false }).expect(200);
+    const brands = (await admin.get(`${PRODUCTS}/brands`)).body.data;
+    expect(brands).toEqual(expect.arrayContaining(['Alpha', 'Zeta']));
+    expect(brands.indexOf('Alpha')).toBeLessThan(brands.indexOf('Zeta'));
   });
 });
 
@@ -573,6 +631,98 @@ describe('admin customers', () => {
     ]);
     expect(JSON.stringify(response.body)).not.toContain(order.trackingToken);
     expect((await admin.get('/api/v1/admin/customers/nope')).status).toBe(404);
+  });
+
+  it('filters by segment, sorts by spend, and summarises', async () => {
+    await placeTestOrder(fixtures, [{ productId: fixtures.products.notebook.id, quantity: 1 }], { mobile: '9876500001' });
+    await placeTestOrder(fixtures, [{ productId: fixtures.products.pencil.id, quantity: 1 }], { mobile: '9876500001' });
+    await placeTestOrder(fixtures, [{ productId: fixtures.products.pencil.id, quantity: 1 }], { mobile: '9123456780' });
+    await prisma.customer.create({ data: { fullName: 'Browser Only', mobile: '9000000001' } });
+    const names = async (query: string) => (await admin.get(`/api/v1/admin/customers?${query}`)).body.data.items.map((c: { mobile: string }) => c.mobile);
+
+    expect(await names('segment=repeat')).toEqual(['9876500001']);
+    expect(await names('segment=returning')).toEqual(['9876500001']);
+    expect(await names('segment=regular')).toEqual([]);
+    expect(await names('segment=first')).toEqual(['9123456780']);
+    expect(await names('segment=new')).toEqual(['9000000001']);
+    expect((await names('segment=open')).sort()).toEqual(['9123456780', '9876500001']);
+    expect((await names('sort=spend_desc'))[0]).toBe('9876500001');
+    expect((await names('sort=orders_desc'))[0]).toBe('9876500001');
+
+    const summary = (await admin.get('/api/v1/admin/customers/summary')).body.data;
+    expect(summary).toMatchObject({ totalCustomers: 3, repeatCustomers: 1, neverOrdered: 1, owingCash: 0 });
+    expect(summary.totalSpendPaise).toBeGreaterThan(0);
+  });
+
+  it('shows cash owed, addresses and favourite products on a customer', async () => {
+    const order = await placeTestOrder(fixtures, [{ productId: fixtures.products.pencil.id, quantity: 3 }], { mobile: '9876500001' });
+    await advance(admin, order.id, ['CONFIRMED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED']);
+    const customer = await prisma.customer.findUniqueOrThrow({ where: { mobile: '9876500001' } });
+
+    const detail = (await admin.get(`/api/v1/admin/customers/${customer.id}`)).body.data;
+    expect(detail.cashPendingPaise).toBe(order.grandTotalPaise);
+    expect(detail.addresses).toHaveLength(1);
+    expect(detail.addresses[0].orderCount).toBe(1);
+    expect(detail.topProducts[0]).toMatchObject({ quantity: 3 });
+    expect(detail.recentOrders[0].itemCount).toBe(1);
+
+    const owing = await admin.get('/api/v1/admin/customers?segment=cash');
+    expect(owing.body.data.items.map((c: { id: string }) => c.id)).toEqual([customer.id]);
+  });
+
+  it('pages through the whole order history with filters', async () => {
+    const first = await placeTestOrder(fixtures, [{ productId: fixtures.products.pencil.id, quantity: 1 }], { mobile: '9876500001' });
+    await placeTestOrder(fixtures, [{ productId: fixtures.products.pencil.id, quantity: 1 }], { mobile: '9876500001' });
+    await placeTestOrder(fixtures, [{ productId: fixtures.products.pencil.id, quantity: 1 }], { mobile: '9876500001' });
+    await admin.patch(`/api/v1/admin/orders/${first.id}/status`).send({ status: 'CANCELLED' });
+    const customer = await prisma.customer.findUniqueOrThrow({ where: { mobile: '9876500001' } });
+    const base = `/api/v1/admin/customers/${customer.id}/orders`;
+
+    const page = (await admin.get(`${base}?limit=2`)).body.data;
+    expect(page.items).toHaveLength(2);
+    expect(page.pagination).toMatchObject({ total: 3, totalPages: 2 });
+    expect(page.items[0].itemCount).toBe(1);
+    expect((await admin.get(`${base}?status=CANCELLED`)).body.data.items.map((o: { id: string }) => o.id)).toEqual([first.id]);
+    expect((await admin.get(`/api/v1/admin/customers/nope/orders`)).status).toBe(404);
+  });
+
+  it('filters by joined and last-order dates', async () => {
+    await placeTestOrder(fixtures, [{ productId: fixtures.products.pencil.id, quantity: 1 }], { mobile: '9876500001' });
+    await prisma.customer.create({ data: { fullName: 'Browser Only', mobile: '9000000001', createdAt: new Date('2025-01-10T10:00:00Z') } });
+    const mobiles = async (q: string) => (await admin.get(`/api/v1/admin/customers?${q}`)).body.data.items.map((c: { mobile: string }) => c.mobile);
+
+    expect(await mobiles('joinedTo=2025-02-01')).toEqual(['9000000001']);
+    expect(await mobiles('joinedFrom=2025-02-01')).toEqual(['9876500001']);
+    expect(await mobiles('orderedFrom=2020-01-01')).toEqual(['9876500001']);
+    expect(await mobiles('orderedTo=2020-01-01')).toEqual([]);
+  });
+
+  it('flags a customer, filters by the flag, and refuses orders from a blocked one', async () => {
+    await placeTestOrder(fixtures, [{ productId: fixtures.products.pencil.id, quantity: 1 }], { mobile: '9876500001' });
+    const customer = await prisma.customer.findUniqueOrThrow({ where: { mobile: '9876500001' } });
+    const flagUrl = `/api/v1/admin/customers/${customer.id}/flag`;
+
+    expect((await admin.patch(flagUrl).send({ flag: 'BLOCKED' })).status).toBe(400);
+    const risky = await admin.patch(flagUrl).send({ flag: 'RISKY_COD', note: 'Refused two deliveries' });
+    expect(risky.body.data).toMatchObject({ flag: 'RISKY_COD', flagNote: 'Refused two deliveries' });
+    // Risky customers can still order; they are only marked.
+    await placeTestOrder(fixtures, [{ productId: fixtures.products.pencil.id, quantity: 1 }], { mobile: '9876500001' });
+
+    await admin.patch(flagUrl).send({ flag: 'BLOCKED', note: 'Abusive to the rider' }).expect(200);
+    expect((await admin.get('/api/v1/admin/customers?flag=BLOCKED')).body.data.items).toHaveLength(1);
+    expect((await admin.get('/api/v1/admin/customers?flag=flagged')).body.data.items).toHaveLength(1);
+    expect((await admin.get('/api/v1/admin/customers/summary')).body.data.flagged).toBe(1);
+
+    const buyer = await createTestBuyer();
+    const blocked = await request(app).post('/api/v1/orders').auth(buyer.token, { type: 'bearer' }).send(
+      orderPayload({ deliveryAreaId: fixtures.areas.standard.id, items: [{ productId: fixtures.products.pencil.id, quantity: 1 }], mobile: '9876500001' })
+    );
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.error.code).toBe('CUSTOMER_BLOCKED');
+    expect(JSON.stringify(blocked.body)).not.toContain('Abusive');
+
+    await admin.patch(flagUrl).send({ flag: 'NONE' }).expect(200);
+    expect((await admin.get(`/api/v1/admin/customers/${customer.id}`)).body.data).toMatchObject({ flag: 'NONE', flagNote: null });
   });
 
   it('a customer who has not ordered shows zeros rather than disappearing', async () => {

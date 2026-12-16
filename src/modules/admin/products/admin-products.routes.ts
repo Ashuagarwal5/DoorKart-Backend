@@ -15,6 +15,7 @@ import {
   adjustInventory,
   createProduct,
   getProduct,
+  listBrands,
   listProducts,
   updateProduct,
 } from './admin-products.service.js';
@@ -23,6 +24,10 @@ export const adminProductsRouter = Router();
 
 adminProductsRouter.get('/', async (req, res) => {
   sendSuccess(res, await listProducts(listProductsQuerySchema.parse(req.query)));
+});
+
+adminProductsRouter.get('/brands', async (_req, res) => {
+  sendSuccess(res, await listBrands());
 });
 
 adminProductsRouter.post('/', async (req, res) => {

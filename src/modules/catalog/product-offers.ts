@@ -1,7 +1,7 @@
 import type { Prisma } from '../../generated/prisma/client.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import type { TransactionClient } from '../../lib/prisma.js';
-import { calculateLineTotal } from '../../lib/pricing.js';
+import { calculateLineTotal, currentPricePaise } from '../../lib/pricing.js';
 
 export const offerInclude = {
   variants: { orderBy: [{ displayOrder: 'asc' as const }, { id: 'asc' as const }] },
@@ -11,7 +11,7 @@ type OfferProduct = Prisma.ProductGetPayload<{ include: typeof offerInclude }>;
 type StockFields = { stockQuantity: number; reservedQuantity: number; allowBackorder: boolean };
 
 /** What a backorderable product offers once its stock runs out: the most one order line may ask for. */
-export const BACKORDER_ORDERABLE_UNITS = 999;
+export const BACKORDER_ORDERABLE_UNITS = 100;
 
 /** Units of one ordinary product customers may order right now. Backorders keep it above zero. */
 export function orderableUnits(product: StockFields): number {
@@ -73,7 +73,8 @@ export async function resolveOrderOffers(tx: TransactionClient, items: { product
     const components: ComponentSnapshot[] = p.kind === 'COMBO' ? p.comboComponents.map(c => ({ productId: c.productId, productName: c.product.name, sku: c.product.sku, unitsPerPack: c.quantity })) : [{ productId: p.id, productName: p.name, sku: p.sku, unitsPerPack: variant?.unitsPerPack ?? 1 }];
     if (p.kind === 'COMBO' && (components.length < 2 || p.comboComponents.some(c => c.product.kind !== 'STANDARD' || !c.product.isActive || !c.product.category.isActive))) throw conflict('PRODUCT_UNAVAILABLE', `${p.name} has unavailable contents.`, { productId: p.id });
     if (components.some(c => !lockIds.includes(c.productId))) throw conflict('CATALOG_CHANGED', 'The combo contents changed. Refresh your cart and try again.');
-    const price = variant?.sellingPricePaise ?? p.sellingPricePaise;
+    // A timed sale applies to the product itself; a pack keeps its own price.
+    const price = variant?.sellingPricePaise ?? currentPricePaise(p);
     return { productId: p.id, variantId: variant?.id ?? null, packLabel: variant?.label ?? (p.kind === 'COMBO' ? 'Combo pack' : null), productName: p.name, sku: variant?.sku ?? p.sku, productImage: p.images[0]?.url ?? null, unitPricePaise: price, quantity: item.quantity, lineTotalPaise: calculateLineTotal(price, item.quantity), components };
   });
 }

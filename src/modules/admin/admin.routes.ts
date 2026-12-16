@@ -6,6 +6,7 @@ import { adminCustomersRouter } from './customers/admin-customers.module.js';
 import { adminDashboardRouter } from './dashboard/admin-dashboard.module.js';
 import { adminDeliveryAreasRouter } from './delivery-areas/admin-delivery-areas.module.js';
 import { createAdminAuthRouter, type LoginRateLimit } from './auth/admin-auth.routes.js';
+import { adminInsightsRouter } from './insights/admin-insights.module.js';
 import { adminOrdersRouter } from './orders/admin-orders.routes.js';
 import { adminProductsRouter } from './products/admin-products.routes.js';
 import { adminSettingsRouter } from './settings/admin-settings.routes.js';
@@ -30,6 +31,7 @@ export function createAdminRouter(loginRateLimit: LoginRateLimit) {
 
   router.use(requireAdmin);
   router.use('/dashboard', adminDashboardRouter);
+  router.use('/insights', adminInsightsRouter);
   router.use('/orders', adminOrdersRouter);
   router.use('/products', adminProductsRouter);
   router.use('/categories', adminCategoriesRouter);

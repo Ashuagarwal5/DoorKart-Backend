@@ -21,7 +21,7 @@ const categoryFields = {
     .transform((value) => value ?? null),
   displayOrder: z.number().int().min(0).max(100_000),
   isActive: z.boolean(),
-  /** A top-level category has no parent. Only one level of nesting is allowed. */
+  /** A top-level category has no parent. Nesting may go up to 10 levels deep. */
   parentId: z
     .string()
     .trim()

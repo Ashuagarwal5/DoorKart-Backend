@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { normalizeIndianMobile } from '../../lib/mobile.js';
 
 const MAX_LINES_PER_ORDER = 50;
-const MAX_QUANTITY_PER_LINE = 999;
+export const MAX_QUANTITY_PER_LINE = 100;
 
 const mobileSchema = z.string().transform((value, context) => {
   const normalized = normalizeIndianMobile(value);
@@ -65,6 +65,12 @@ export const createOrderBodySchema = z.strictObject({
       'Each product pack may appear only once'
     ),
   paymentMethod: z.enum(['COD']),
+  /**
+   * The total the customer was shown. It is never used as a price: the order is refused when
+   * the server's own total differs, so nobody is charged an amount they did not see.
+   * Optional only so that app versions released before it keep working.
+   */
+  expectedTotalPaise: z.number().int().min(0).optional(),
 });
 
 export type CreateOrderInput = z.infer<typeof createOrderBodySchema>;

@@ -9,7 +9,7 @@ import { emitReturnEvents } from '../../notifications/emitters.js';
 import { EVENT_KEYS } from '../../notifications/events.js';
 import type { CreateReturnInput, ReturnActionInput, ReturnListQuery } from './returns.schemas.js';
 
-const orderSelect = { id: true, orderNumber: true, customerName: true, grandTotalPaise: true, orderStatus: true, paymentStatus: true, paymentMethod: true, deliveredAt: true, paymentCollectedAt: true } satisfies Prisma.OrderSelect;
+const orderSelect = { id: true, orderNumber: true, customerId: true, customerName: true, customerPhone: true, grandTotalPaise: true, orderStatus: true, paymentStatus: true, paymentMethod: true, deliveredAt: true, paymentCollectedAt: true } satisfies Prisma.OrderSelect;
 const include = { order: { select: orderSelect }, items: { include: { components: true, orderItem: { select: { productId: true, productName: true, sku: true, packLabel: true, quantity: true, unitPricePaise: true } } }, orderBy: { id: 'asc' } }, events: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } } satisfies Prisma.ReturnCaseInclude;
 type Case = Prisma.ReturnCaseGetPayload<{ include: typeof include }>;
 const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -200,6 +200,24 @@ export async function listReturns(query: ReturnListQuery) {
   const where: Prisma.ReturnCaseWhereInput = { ...(query.status ? { status: query.status } : {}), ...(query.kind ? { kind: query.kind } : {}), ...(query.search ? { OR: [{ reason: { contains: query.search, mode: 'insensitive' } }, { order: { orderNumber: { contains: query.search, mode: 'insensitive' } } }, { order: { customerName: { contains: query.search, mode: 'insensitive' } } }, { payoutReference: { contains: query.search, mode: 'insensitive' } }] } : {}) };
   const [total, rows] = await prisma.$transaction([prisma.returnCase.count({ where }), prisma.returnCase.findMany({ where, include, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], ...pageArgs(query) })]);
   return pageResult(rows.map(dto), total, query);
+}
+/** Counts and money for the returns page headline tiles: what needs the shop, and what has been paid back. */
+export async function returnsSummary() {
+  const [counts, money] = await Promise.all([
+    prisma.returnCase.groupBy({ by: ['status'], _count: { _all: true } }),
+    prisma.returnCase.groupBy({ by: ['status'], where: { status: { in: ['APPROVED', 'COMPLETED'] } }, _sum: { approvedAmountPaise: true } }),
+  ]);
+  const count = (status: string) => counts.find((row) => row.status === status)?._count._all ?? 0;
+  const sum = (status: string) => money.find((row) => row.status === status)?._sum.approvedAmountPaise ?? 0;
+  return {
+    total: counts.reduce((all, row) => all + row._count._all, 0),
+    requested: count('REQUESTED'),
+    approved: count('APPROVED'),
+    completed: count('COMPLETED'),
+    rejected: count('REJECTED'),
+    awaitingPayoutPaise: sum('APPROVED'),
+    refundedPaise: sum('COMPLETED'),
+  };
 }
 export async function orderReturns(orderId: string) {
   return prisma.$transaction(async tx => {

@@ -419,8 +419,23 @@ describe('admin order list and detail', () => {
       grandTotalPaise: 84750,
       orderStatus: 'PLACED',
       paymentStatus: 'PENDING',
+      allowedNextStatuses: ['CONFIRMED', 'CANCELLED'],
+      canCollectPayment: false,
+      statusHistory: [{ status: 'PLACED', byCustomer: true }],
     });
     expect(response.body.data.pagination).toEqual({ page: 1, limit: 25, total: 2, totalPages: 1 });
+
+    // Address and closed-by filters narrow the same list.
+    const count = async (query: string) => (await admin.get(`/api/v1/admin/orders?${query}`)).body.data.pagination.total;
+    expect(await count('city=zzz')).toBe(0);
+    const { pincode } = response.body.data.items[0];
+    expect(await count(`pincode=${pincode}`)).toBeGreaterThan(0);
+    expect((await admin.get('/api/v1/admin/orders/locations')).body.data.pincodes).toContain(pincode);
+    expect(await count('closedBy=rejected')).toBe(0);
+    await admin.patch(`/api/v1/admin/orders/${second.id}/status`).send({ status: 'CANCELLED' });
+    expect(await count('closedBy=rejected')).toBe(1);
+    expect(await count('closedBy=customer')).toBe(0);
+    expect(await count('closedBy=shop')).toBe(0);
 
     const everything = JSON.stringify(response.body);
     expect(everything).not.toContain(first.trackingToken);

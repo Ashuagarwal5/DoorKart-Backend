@@ -1,13 +1,17 @@
 import { Router } from 'express';
+import { getInsights } from './dashboard-insights.js';
 
 import { OrderStatus } from '../../../generated/prisma/client.js';
 import { sendSuccess } from '../../../lib/http.js';
 import { prisma } from '../../../lib/prisma.js';
-import { shopDayRange } from '../../../lib/time.js';
+import { shopDayKey, shopDayRange } from '../../../lib/time.js';
 import { listRecentOrders } from '../orders/admin-orders.service.js';
 
 const RECENT_ORDER_COUNT = 10;
 const LOW_STOCK_LIST_SIZE = 10;
+const TREND_DAYS = 30;
+const TOP_PRODUCT_COUNT = 5;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 type LowStockRow = {
   id: string;
@@ -33,9 +37,73 @@ type LowStockRow = {
  *                         it is never inferred from delivery
  *  cashPendingPaise       cash still owed on DELIVERED orders whose payment is PENDING
  *  deliveredUnpaidOrders  how many orders that is
+ *  openReturns            return/refund cases still REQUESTED or APPROVED (needing the shop)
+ *  refundsAwaitingPayoutPaise  approved refunds not yet paid out
  *  lowStockCount          active products whose AVAILABLE stock (stock - reserved) is at or
  *                         below their low-stock threshold
  */
+/**
+ * One entry per shop day for the last 30, oldest first, today last. Each figure is counted on the
+ * day it happened: orders when placed, revenue when delivered, cash when collected.
+ */
+async function getDailySales(todayStart: Date) {
+  const from = new Date(todayStart.getTime() - (TREND_DAYS - 1) * DAY_MS);
+  const [placed, delivered, collected] = await Promise.all([
+    prisma.order.findMany({ where: { createdAt: { gte: from } }, select: { createdAt: true } }),
+    prisma.order.findMany({ where: { deliveredAt: { gte: from } }, select: { deliveredAt: true, grandTotalPaise: true } }),
+    prisma.order.findMany({ where: { paymentCollectedAt: { gte: from } }, select: { paymentCollectedAt: true, grandTotalPaise: true } }),
+  ]);
+
+  const days = new Map<string, { day: string; orders: number; delivered: number; revenuePaise: number; collectedPaise: number }>(
+    Array.from({ length: TREND_DAYS }, (_, index) => {
+      const day = shopDayKey(new Date(from.getTime() + index * DAY_MS));
+      return [day, { day, orders: 0, delivered: 0, revenuePaise: 0, collectedPaise: 0 }];
+    })
+  );
+  const on = (instant: Date | null) => (instant ? days.get(shopDayKey(instant)) : undefined);
+
+  for (const order of placed) {
+    const day = on(order.createdAt);
+    if (day) day.orders += 1;
+  }
+  for (const order of delivered) {
+    const day = on(order.deliveredAt);
+    if (day) {
+      day.delivered += 1;
+      day.revenuePaise += order.grandTotalPaise;
+    }
+  }
+  for (const order of collected) {
+    const day = on(order.paymentCollectedAt);
+    if (day) day.collectedPaise += order.grandTotalPaise;
+  }
+  return [...days.values()];
+}
+
+/** What customers ordered most in the last 30 shop days, leaving out cancelled and failed orders. */
+async function getTopProducts(todayStart: Date) {
+  const from = new Date(todayStart.getTime() - (TREND_DAYS - 1) * DAY_MS);
+  const rows = await prisma.orderItem.groupBy({
+    by: ['productId'],
+    where: { order: { createdAt: { gte: from }, orderStatus: { notIn: ['CANCELLED', 'DELIVERY_FAILED'] } } },
+    _sum: { quantity: true, lineTotalPaise: true },
+    orderBy: [{ _sum: { quantity: 'desc' } }, { productId: 'asc' }],
+    take: TOP_PRODUCT_COUNT,
+  });
+  const products = await prisma.product.findMany({
+    where: { id: { in: rows.map((row) => row.productId) } },
+    select: { id: true, name: true, sku: true },
+  });
+  const byId = new Map(products.map((product) => [product.id, product]));
+  return rows.map((row) => ({
+    productId: row.productId,
+    name: byId.get(row.productId)?.name ?? '',
+    sku: byId.get(row.productId)?.sku ?? '',
+    quantity: row._sum.quantity ?? 0,
+    salesPaise: row._sum.lineTotalPaise ?? 0,
+  }));
+}
+
 export async function getDashboard(now: Date) {
   const { start, end } = shopDayRange(now);
   const today = { gte: start, lt: end };
@@ -49,6 +117,11 @@ export async function getDashboard(now: Date) {
     cashPending,
     lowStockProducts,
     recentOrders,
+    dailySales,
+    topProducts,
+    openReturns,
+    refundsAwaitingPayout,
+    insights,
   ] = await Promise.all([
     prisma.order.count({ where: { createdAt: today } }),
     prisma.order.groupBy({ by: ['orderStatus'], _count: { _all: true } }),
@@ -71,6 +144,12 @@ export async function getDashboard(now: Date) {
       ORDER BY ("stockQuantity" - "reservedQuantity") ASC, "name" ASC
     `,
     listRecentOrders(RECENT_ORDER_COUNT),
+    getDailySales(start),
+    getTopProducts(start),
+    // Return and refund cases that still need the shop: to review, or approved but not yet paid out.
+    prisma.returnCase.count({ where: { status: { in: ['REQUESTED', 'APPROVED'] } } }),
+    prisma.returnCase.aggregate({ where: { status: 'APPROVED' }, _sum: { approvedAmountPaise: true } }),
+    getInsights(new Date(start.getTime() - (TREND_DAYS - 1) * DAY_MS)),
   ]);
 
   const ordersByStatus = Object.fromEntries(
@@ -92,8 +171,13 @@ export async function getDashboard(now: Date) {
     cashPendingPaise: cashPending._sum.grandTotalPaise ?? 0,
     deliveredUnpaidOrders: cashPending._count._all,
     lowStockCount: lowStockProducts.length,
+    openReturns,
+    refundsAwaitingPayoutPaise: refundsAwaitingPayout._sum.approvedAmountPaise ?? 0,
     ordersByStatus,
+    insights,
     recentOrders,
+    dailySales,
+    topProducts,
     lowStockProducts: lowStockProducts.slice(0, LOW_STOCK_LIST_SIZE).map((product) => ({
       ...product,
       availableQuantity: product.stockQuantity - product.reservedQuantity,

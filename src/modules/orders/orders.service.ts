@@ -1,6 +1,7 @@
 import { resolveOrderOffers, physicalLines } from '../catalog/product-offers.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { AppError, conflict, notFound, unauthenticated, unprocessable } from '../../lib/errors.js';
+import { cancelledBy } from '../../lib/order-cancel.js';
 import { calculateOrderTotals } from '../../lib/pricing.js';
 import { pageArgs, pageResult, type PageParams } from '../../lib/pagination.js';
 import { prisma, type TransactionClient } from '../../lib/prisma.js';
@@ -9,6 +10,12 @@ import { createRequestFingerprint } from './fingerprint.js';
 import { addStatusHistory, claimStatusChange, releaseReservations } from './order-lifecycle.js';
 import { generateTrackingToken, issueOrderNumber, isSameToken } from './order-number.js';
 import type { CreateOrderInput } from './orders.schemas.js';
+
+/**
+ * Unconfirmed orders one account may hold at once. Each reserves stock without any payment,
+ * so without a limit one person could take the whole shop off sale.
+ */
+export const MAX_OPEN_ORDERS_PER_ACCOUNT = 5;
 
 const orderInclude = {
   items: { include: { components: true }, orderBy: { productName: 'asc' } },
@@ -60,6 +67,8 @@ function toPublicOrder(order: OrderWithRelations) {
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     cancelledAt: order.cancelledAt,
+    // Who cancelled it, so the customer sees "Cancelled by you" or "Cancelled by the shop".
+    cancelledBy: ((who) => (who === 'CUSTOMER' ? 'CUSTOMER' : who ? 'SHOP' : null))(cancelledBy(order.orderStatus, order.statusHistory)),
   };
 }
 
@@ -136,6 +145,15 @@ async function placeOrder(
   now: Date,
   accountId: string
 ): Promise<OrderWithRelations> {
+  // Serializes this account's orders, so parallel requests cannot all pass the count.
+  await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${accountId} FOR UPDATE`;
+  if ((await tx.order.count({ where: { accountId, orderStatus: 'PLACED' } })) >= MAX_OPEN_ORDERS_PER_ACCOUNT) {
+    throw conflict(
+      'TOO_MANY_OPEN_ORDERS',
+      `You already have ${MAX_OPEN_ORDERS_PER_ACCOUNT} orders waiting for confirmation. Please wait for the shop to confirm one.`
+    );
+  }
+
   const area = await tx.deliveryArea.findUnique({ where: { id: input.deliveryAreaId } });
   if (!area) {
     throw notFound('DELIVERY_AREA_NOT_FOUND', 'This delivery area does not exist.');
@@ -173,12 +191,25 @@ async function placeOrder(
     );
   }
 
+  if (input.expectedTotalPaise !== undefined && input.expectedTotalPaise !== totals.grandTotalPaise) {
+    throw conflict('PRICE_CHANGED', 'Prices or delivery charges changed. Check the new total and place the order again.', {
+      expectedTotalPaise: input.expectedTotalPaise,
+      grandTotalPaise: totals.grandTotalPaise,
+    });
+  }
+
   // Preserve the shop's contact/customer records independently of account ownership.
   const customer = await tx.customer.upsert({
     where: { mobile: input.customer.mobile },
-    update: { fullName: input.customer.fullName },
+    // A mobile number is not proof of identity, so an order never renames an existing customer.
+    // The order itself keeps the name it was placed with.
+    update: {},
     create: { fullName: input.customer.fullName, mobile: input.customer.mobile },
   });
+  // The shop can block a customer. The reason is private, so the message stays neutral.
+  if (customer.flag === 'BLOCKED') {
+    throw new AppError(403, 'CUSTOMER_BLOCKED', 'We are not able to take this order. Please contact the shop.');
+  }
 
   const order = await tx.order.create({
     data: {

@@ -51,6 +51,12 @@ if (!parsed.success) {
   process.exit(1);
 }
 
+// The password in the local Docker files is public, so it must never guard a real shop.
+if (parsed.data.NODE_ENV === 'production' && parsed.data.DATABASE_URL.includes(':buynest-local@')) {
+  console.error('Invalid environment configuration:\n  DATABASE_URL: set a real database password for production');
+  process.exit(1);
+}
+
 const secretsKey = parseSecretsKey(parsed.data.SECRETS_KEY);
 
 export const env = {

@@ -1,5 +1,7 @@
 import { type Request, Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 
+import { env } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
 import { sendSuccess } from '../../lib/http.js';
 import { getAccount, requireAccount } from '../../middleware/account-auth.js';
@@ -25,7 +27,20 @@ function readTrackingToken(req: Request): string {
   return token.data;
 }
 
-ordersRouter.post('/orders', requireAccount, async (req, res) => {
+/** Per account, not per address: customers on one mobile network often share an address. */
+const orderLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => env.isTest,
+  keyGenerator: (_req, res) => getAccount(res).id,
+  handler: (_req, _res, next) => {
+    next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many orders in a short time. Please wait a few minutes.'));
+  },
+});
+
+ordersRouter.post('/orders', requireAccount, orderLimiter, async (req, res) => {
   const input = createOrderBodySchema.parse(req.body);
   const accountId = getAccount(res).id;
   const { order, created } = await createOrder(input, accountId);

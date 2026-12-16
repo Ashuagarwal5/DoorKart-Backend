@@ -452,9 +452,11 @@ describe('concurrent orders', () => {
   });
 
   it('issues unique, consecutive order numbers under load', async () => {
+    // One account may hold only a few unconfirmed orders, so each order has its own buyer.
+    const buyers = await Promise.all(Array.from({ length: 8 }, () => createTestBuyer()));
     const responses = await Promise.all(
-      Array.from({ length: 8 }, (_, index) =>
-        placeOrder(
+      buyers.map((buyer, index) =>
+        request(app).post('/api/v1/orders').auth(buyer.token, { type: 'bearer' }).send(
           orderPayload({
             deliveryAreaId: fixtures.areas.standard.id,
             items: [{ productId: fixtures.products.pencil.id, quantity: 1 }],
