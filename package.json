@@ -34,8 +34,8 @@
     "docker:admin-create": "docker compose --env-file .env.docker exec -e ADMIN_SEED_EMAIL -e ADMIN_SEED_NAME -e ADMIN_SEED_PASSWORD backend npm run admin:create"
   },
   "dependencies": {
-    "@prisma/adapter-pg": "7.10.0",
-    "@prisma/client": "7.10.0",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
     "cors": "^2.8.6",
     "dotenv": "^18.0.5",
     "express": "^5.2.1",
@@ -57,7 +57,7 @@
     "@types/swagger-ui-express": "^4.1.8",
     "embedded-postgres": "^18.4.0-beta.17",
     "eslint": "^10.12.0",
-    "prisma": "7.10.0",
+    "prisma": "7.10.1",
     "sharp": "^0.35.5",
     "supertest": "^7.3.1",
     "tsx": "^4.23.15",
