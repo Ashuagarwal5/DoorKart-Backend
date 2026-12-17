@@ -11,6 +11,7 @@ import { getAdmin, requireRole } from '../../../middleware/admin-auth.js';
 import { hashPassword, validateNewPassword } from '../auth/password.js';
 import { revokeAllSessions } from '../auth/session.js';
 import { openWorkOf } from '../riders/riders.service.js';
+import { cashInHand } from '../riders/rider-cash.service.js';
 
 /**
  * Staff accounts. Super admins only: they create logins, switch them on and off, and set a
@@ -119,6 +120,11 @@ adminStaffRouter.patch('/:id', async (req, res) => {
       const open = await openWorkOf(tx, id);
       if (open.deliveries + open.pickups > 0) {
         throw new AppError(409, 'RIDER_HAS_OPEN_WORK', `This rider still has ${open.deliveries} open deliveries and ${open.pickups} open pickups. Move them to another rider first.`, open);
+      }
+      // Cash the rider still holds must be handed over (or corrected) first, so no money is left with a closed account.
+      const held = await cashInHand(tx, id);
+      if (held !== 0) {
+        throw new AppError(409, 'RIDER_HOLDS_CASH', `This rider still holds ${held} paise in cash. Record the handover first.`, { cashInHandPaise: held });
       }
     }
     const { count } = await tx.adminUser.updateMany({

@@ -15,7 +15,7 @@ import { adminUploadsRouter } from './uploads/admin-uploads.routes.js';
 import { adminReviewsRouter } from '../reviews/reviews.routes.js';
 import { adminReturnsRouter } from './returns/returns.routes.js';
 import { adminNotificationsRouter } from './notifications/admin-notifications.routes.js';
-import { adminRidersRouter, riderSelfRouter } from './riders/riders.routes.js';
+import { adminCashRouter, adminRidersRouter, riderSelfRouter } from './riders/riders.routes.js';
 
 /**
  * Everything under /api/v1/admin. The order of the lines is the security model:
@@ -38,6 +38,7 @@ export function createAdminRouter(loginRateLimit: LoginRateLimit) {
   // Shop staff only. A rider who calls anything below gets 403.
   router.use(requireRole('SUPER_ADMIN', 'ADMIN'));
   router.use('/riders', adminRidersRouter);
+  router.use('/cash', adminCashRouter);
   router.use('/dashboard', adminDashboardRouter);
   router.use('/insights', adminInsightsRouter);
   router.use('/orders', adminOrdersRouter);

@@ -53,7 +53,7 @@ adminOrdersRouter.patch('/:id/status', async (req, res) => {
 adminOrdersRouter.patch('/:id/payment', async (req, res) => {
   const { id } = idParamsSchema.parse(req.params);
   const body = recordPaymentBodySchema.parse(req.body);
-  sendSuccess(res, await recordPayment(id, body.paymentStatus, body.note, getAdmin(res)));
+  sendSuccess(res, await recordPayment(id, body.paymentStatus, body.note, getAdmin(res), body.collectedByRiderId));
 });
 
 /** Gives the order to a rider, moves it to another (with a reason), or takes it back (riderId null). */

@@ -13,6 +13,8 @@ export const receivePaymentBody = z.strictObject({
   method,
   reference,
   note: z.string().trim().min(3).max(300).optional(),
+  /** Cash taken by a rider at the door (cash only). */
+  collectedByRiderId: z.string().trim().min(1).max(100).optional(),
 });
 
 export const refundAdvanceBody = z.strictObject({ requestId, amountPaise: money, method, reference, reason });

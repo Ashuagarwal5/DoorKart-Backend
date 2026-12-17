@@ -7,6 +7,7 @@ import { prisma } from '../../../lib/prisma.js';
 import { shopDayKey, shopDayRange } from '../../../lib/time.js';
 import { listRecentOrders } from '../orders/admin-orders.service.js';
 import { netCashBetween } from '../payments/payments.service.js';
+import { cashWithRiders } from '../riders/rider-cash.service.js';
 
 const RECENT_ORDER_COUNT = 10;
 const LOW_STOCK_LIST_SIZE = 10;
@@ -177,6 +178,8 @@ export async function getDashboard(now: Date) {
     openReturns,
     refundsAwaitingPayoutPaise: refundsAwaitingPayout._sum.approvedAmountPaise ?? 0,
     returnPickupsDue,
+    // Cash collected by riders and not yet handed to the shop.
+    cashWithRidersPaise: await cashWithRiders(),
     ordersByStatus,
     insights,
     recentOrders,

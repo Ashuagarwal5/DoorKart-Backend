@@ -8,7 +8,8 @@ import type { AdminContext } from '../auth/session.js';
 import { emitReturnEvents } from '../../notifications/emitters.js';
 import { EVENT_KEYS, type EventKey } from '../../notifications/events.js';
 import { netCashBetween } from '../payments/payments.service.js';
-import { assignPickupInTx } from '../riders/riders.service.js';
+import { activeRider, assignPickupInTx } from '../riders/riders.service.js';
+import { recordRefundPaidInTx } from '../riders/rider-cash.service.js';
 import type { CreateReturnInput, PickupsQuery, ReturnActionInput, ReturnListQuery } from './returns.schemas.js';
 
 // The delivery address snapshot is included so a pickup can be planned from the case alone.
@@ -70,6 +71,7 @@ type Performed = { name: string; at: Date };
  * Who physically did a doorstep step, and when. Defaults to the recording admin, now. The time may be earlier
  * than the case itself (goods taken back first, recorded later) but never before the order was delivered.
  */
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 function performed(input: { performedByName?: string; performedAt?: Date }, admin: AdminContext, row: Case, now: Date): Performed {
   const at = input.performedAt ?? now;
   if (at.getTime() > now.getTime() + FUTURE_GRACE_MS) throw unprocessable('RETURN_INVALID_TIME', 'This cannot be recorded as happening in the future.');
@@ -198,13 +200,20 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
         case 'PICK_UP': {
           requireGoodsWithCustomer(row);
           by = performed(input, admin, row, now);
+          // The assigned rider went, unless the step names someone else.
+          const riderWent = row.pickupRider && (!input.performedByName || sameName(input.performedByName, row.pickupRider.name)) ? row.pickupRider : null;
+          if (riderWent) by = { ...by, name: riderWent.name };
           const paysNow = row.refundTiming === 'AT_PICKUP' && amount > 0;
           if (paysNow !== Boolean(input.payoutReference)) throw fail(paysNow ? 'This refund is paid at the door: record the receipt number of the cash handed back.' : 'This refund is paid after inspection at the shop. Do not record a payout at pickup.');
           if (paysNow) await assertPayable(tx, order, amount);
           await tx.returnCase.update({ where: { id }, data: { goodsStage: 'PICKED_UP', pickedUpAt: by.at, pickedUpByName: by.name, pickupAttempts: { increment: 1 },
             ...(paysNow ? { refundPaidAt: by.at, refundPaidByName: by.name, payoutReference: input.payoutReference } : {}) } });
           reference = paysNow ? input.payoutReference! : null;
-          details = { refundPaidPaise: paysNow ? amount : 0, payoutReference: reference };
+          // Cash handed back at the door by the rider who went comes out of the cash that rider holds.
+          if (paysNow && riderWent) {
+            await recordRefundPaidInTx(tx, { riderId: riderWent.id, orderId: order.id, returnCaseId: id, amountPaise: amount, admin, happenedAt: by.at });
+          }
+          details = { refundPaidPaise: paysNow ? amount : 0, payoutReference: reference, paidByRiderId: paysNow && riderWent ? riderWent.id : null };
           keys = paysNow ? [EVENT_KEYS.RETURN_PICKED_UP, EVENT_KEYS.REFUND_COMPLETED] : [EVENT_KEYS.RETURN_PICKED_UP]; break;
         }
         case 'RECEIVE': {
@@ -266,9 +275,16 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
           if (!goodsReady) throw fail('Record receipt and inspection of the goods before paying the refund.');
           by = performed(input, admin, row, now);
           await assertPayable(tx, order, amount);
+          // A rider handing the refund over pays it from the cash they hold; only cash can come from a rider.
+          const payingRider = input.paidByRiderId ? await activeRider(tx, input.paidByRiderId) : null;
+          if (payingRider && input.method !== 'CASH') throw unprocessable('PAYMENT_NOT_ALLOWED', 'A rider can only hand back cash.');
+          if (payingRider && !input.performedByName) by = { ...by, name: payingRider.name };
           await tx.returnCase.update({ where: { id }, data: { refundPaidAt: by.at, refundPaidByName: by.name, payoutReference: input.payoutReference, refundMethod: input.method } });
+          if (payingRider) {
+            await recordRefundPaidInTx(tx, { riderId: payingRider.id, orderId: order.id, returnCaseId: id, amountPaise: amount, admin, happenedAt: by.at });
+          }
           reference = input.payoutReference;
-          details = { paidAmountPaise: amount, payoutReference: input.payoutReference, method: input.method };
+          details = { paidAmountPaise: amount, payoutReference: input.payoutReference, method: input.method, paidByRiderId: payingRider?.id ?? null };
           keys = [EVENT_KEYS.REFUND_COMPLETED]; break;
         }
       }

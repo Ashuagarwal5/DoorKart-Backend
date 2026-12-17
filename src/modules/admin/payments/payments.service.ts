@@ -5,6 +5,8 @@ import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { prisma, type TransactionClient } from '../../../lib/prisma.js';
 import { emitPaymentCollected, emitPaymentCollectionUndone } from '../../notifications/emitters.js';
 import type { AdminContext } from '../auth/session.js';
+import { recordCodCollectedInTx, recordReversalInTx } from '../riders/rider-cash.service.js';
+import { activeRider } from '../riders/riders.service.js';
 
 /**
  * Money received for an order, as permanent OrderPayment rows (a database trigger refuses edits and deletes).
@@ -90,6 +92,8 @@ export type ReceiveInput = {
   method: PaymentEntryMethod;
   reference?: string | undefined;
   note?: string | undefined;
+  /** The rider who took this cash at the door; it then counts as cash that rider holds until handed over. */
+  collectedByRiderId?: string | undefined;
 };
 
 /** Money received for an order: an advance before delivery, part of the total, or the rest at the door. */
@@ -107,14 +111,24 @@ export async function receivePaymentInTx(tx: TransactionClient, orderId: string,
   if (input.amountPaise > due) {
     throw unprocessable('PAYMENT_NOT_ALLOWED', `Only ${due} paise is still due on this order.`, { duePaise: due });
   }
-  await tx.orderPayment.create({
+  if (input.collectedByRiderId) {
+    if (input.method !== 'CASH') throw unprocessable('PAYMENT_NOT_ALLOWED', 'A rider can only collect cash. UPI, bank and card payments go to the shop.');
+    await activeRider(tx, input.collectedByRiderId);
+  }
+  const payment = await tx.orderPayment.create({
     data: {
       orderId, kind: 'RECEIVED', method: input.method, amountPaise: input.amountPaise,
       reference: input.reference ?? null, note: input.note ?? null,
       requestId: input.requestId, requestFingerprint: hash,
       recordedByAdminId: admin.id, recordedByName: admin.name,
+      collectedByRiderId: input.collectedByRiderId ?? null,
     },
   });
+  if (input.collectedByRiderId) {
+    await recordCodCollectedInTx(tx, {
+      riderId: input.collectedByRiderId, orderId, orderPaymentId: payment.id, amountPaise: input.amountPaise, admin, happenedAt: payment.happenedAt,
+    });
+  }
   await settle(tx, order, order.amountPaidPaise + input.amountPaise, admin, input.note ?? null);
 }
 
@@ -160,7 +174,7 @@ export async function refundAdvance(
 async function reverseInTx(
   tx: TransactionClient,
   order: LockedOrder,
-  payment: { id: string; amountPaise: number; method: PaymentEntryMethod },
+  payment: { id: string; amountPaise: number; method: PaymentEntryMethod; collectedByRiderId: string | null },
   requestId: string,
   hash: string,
   reason: string,
@@ -170,13 +184,21 @@ async function reverseInTx(
   if (newPaid < 0) {
     throw conflict('INVALID_PAYMENT_TRANSITION', 'Part of this money was already refunded, so the payment cannot be reversed.');
   }
-  await tx.orderPayment.create({
+  const reversal = await tx.orderPayment.create({
     data: {
       orderId: order.id, kind: 'REVERSED', method: payment.method, amountPaise: payment.amountPaise, note: reason,
       reversesId: payment.id, requestId, requestFingerprint: hash,
       recordedByAdminId: admin.id, recordedByName: admin.name,
+      // The same rider as the entry it cancels, so the cash reports split counter and rider cash correctly.
+      collectedByRiderId: payment.collectedByRiderId,
     },
   });
+  // Cash that a rider collected and that is now reversed no longer counts as theirs.
+  if (payment.collectedByRiderId) {
+    await recordReversalInTx(tx, {
+      riderId: payment.collectedByRiderId, orderId: order.id, reversalPaymentId: reversal.id, amountPaise: payment.amountPaise, reason, admin,
+    });
+  }
 }
 
 async function refuseIfReturns(tx: TransactionClient, orderId: string, what: string) {
@@ -192,7 +214,7 @@ export async function reversePayment(orderId: string, paymentId: string, input: 
     if (await alreadyApplied(tx, input.requestId, hash, orderId)) return;
     const payment = await tx.orderPayment.findFirst({
       where: { id: paymentId, orderId, kind: 'RECEIVED' },
-      select: { id: true, amountPaise: true, method: true, reversedBy: { select: { id: true } } },
+      select: { id: true, amountPaise: true, method: true, collectedByRiderId: true, reversedBy: { select: { id: true } } },
     });
     if (!payment) throw notFound('PAYMENT_NOT_FOUND', 'This payment does not exist on this order.');
     if (payment.reversedBy) throw conflict('INVALID_PAYMENT_TRANSITION', 'This payment was already reversed.');
@@ -216,7 +238,7 @@ export async function reverseAllPaymentsInTx(tx: TransactionClient, orderId: str
   await refuseIfReturns(tx, orderId, 'the collected cash');
   const standing = await tx.orderPayment.findMany({
     where: { orderId, kind: 'RECEIVED', reversedBy: null },
-    select: { id: true, amountPaise: true, method: true },
+    select: { id: true, amountPaise: true, method: true, collectedByRiderId: true },
     orderBy: [{ happenedAt: 'asc' }, { id: 'asc' }],
   });
   let paid = order.amountPaidPaise;
@@ -237,6 +259,7 @@ export async function paymentEntries(orderId: string) {
     select: {
       id: true, kind: true, method: true, amountPaise: true, reference: true, note: true, reversesId: true,
       recordedByName: true, happenedAt: true, createdAt: true, reversedBy: { select: { id: true } },
+      collectedByRider: { select: { id: true, name: true } },
     },
   });
   return rows.map(({ reversedBy, ...row }) => ({ ...row, reversed: Boolean(reversedBy) }));

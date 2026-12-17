@@ -479,7 +479,8 @@ export async function recordPayment(
   id: string,
   paymentStatus: 'PENDING' | 'COLLECTED' | 'REFUNDED',
   note: string | null,
-  admin: AdminContext
+  admin: AdminContext,
+  collectedByRiderId?: string
 ): Promise<AdminOrderDetail> {
   if (paymentStatus !== 'COLLECTED') {
     throw conflict(
@@ -520,6 +521,7 @@ export async function recordPayment(
         amountPaise: current.grandTotalPaise - current.amountPaidPaise,
         method: 'CASH',
         ...(note ? { note } : {}),
+        ...(collectedByRiderId ? { collectedByRiderId } : {}),
       },
       admin
     );

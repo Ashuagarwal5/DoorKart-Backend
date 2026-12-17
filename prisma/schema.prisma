@@ -249,6 +249,7 @@ model Order {
   payments              OrderPayment[]
   rider                 AdminUser?             @relation("OrderRider", fields: [riderId], references: [id], onDelete: Restrict)
   riderAssignments      RiderAssignment[]
+  riderCashEntries      RiderCashEntry[]
   returnCases           ReturnCase[]
   inventoryTransactions InventoryTransaction[]
 
@@ -321,12 +322,17 @@ model OrderPayment {
   reversesId         String?            @unique
   recordedByAdminId  String?
   recordedByName     String
+  // The rider who physically took this cash (null: taken at the counter or by shop staff). A reversal carries
+  // the same rider as the entry it cancels, so cash reports split counter and rider cash correctly.
+  collectedByRiderId String?
   // When the money actually moved; createdAt is when it was recorded.
   happenedAt         DateTime           @default(now())
   createdAt          DateTime           @default(now())
   order              Order              @relation(fields: [orderId], references: [id], onDelete: Restrict)
   reverses           OrderPayment?      @relation("PaymentReversal", fields: [reversesId], references: [id], onDelete: Restrict)
   reversedBy         OrderPayment?      @relation("PaymentReversal")
+  collectedByRider   AdminUser?         @relation("PaymentCollector", fields: [collectedByRiderId], references: [id], onDelete: Restrict)
+  riderCashEntries   RiderCashEntry[]
 
   @@index([orderId, happenedAt, id])
   @@index([method, happenedAt])
@@ -397,6 +403,7 @@ model ReturnCase {
   order                Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
   pickupRider          AdminUser? @relation("PickupRider", fields: [pickupRiderId], references: [id], onDelete: Restrict)
   riderAssignments     RiderAssignment[]
+  riderCashEntries     RiderCashEntry[]
   items                ReturnCaseItem[]
   events               ReturnCaseEvent[]
   @@index([orderId, createdAt, id])
@@ -521,6 +528,45 @@ model AdminUser {
   pickups               ReturnCase[]           @relation("PickupRider")
   assignmentsFrom       RiderAssignment[]      @relation("AssignmentFrom")
   assignmentsTo         RiderAssignment[]      @relation("AssignmentTo")
+  cashCollected         OrderPayment[]         @relation("PaymentCollector")
+  cashEntries           RiderCashEntry[]
+}
+
+// What a rider owes the shop in cash, as permanent entries (a trigger refuses UPDATE and DELETE).
+// Cash in hand = the sum of a rider's amounts: + cash collected, − cash refunds handed out, − cash handed to the
+// shop, ± Super Admin corrections. Every entry carries a retry key, so a retried request never counts twice.
+enum RiderCashEntryType {
+  COD_COLLECTED
+  REFUND_PAID
+  HANDOVER
+  CORRECTION
+}
+
+model RiderCashEntry {
+  id                 String             @id @default(cuid())
+  riderId            String
+  type               RiderCashEntryType
+  // Signed: positive adds to the cash the rider holds, negative takes from it.
+  amountPaise        Int
+  orderId            String?
+  returnCaseId       String?
+  // The order payment it comes from (cash collected, or the reversal of it).
+  orderPaymentId     String?            @unique
+  note               String?
+  requestId          String             @unique
+  requestFingerprint String
+  recordedByAdminId  String?
+  recordedByName     String
+  // When the cash actually moved; createdAt is when it was recorded.
+  happenedAt         DateTime           @default(now())
+  createdAt          DateTime           @default(now())
+  rider              AdminUser          @relation(fields: [riderId], references: [id], onDelete: Restrict)
+  order              Order?             @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  returnCase         ReturnCase?        @relation(fields: [returnCaseId], references: [id], onDelete: Restrict)
+  orderPayment       OrderPayment?      @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
+
+  @@index([riderId, happenedAt, id])
+  @@index([type, happenedAt])
 }
 
 // Every time a delivery or pickup is given to, moved between, or taken from a rider. Rows are permanent

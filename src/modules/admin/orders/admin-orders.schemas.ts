@@ -58,4 +58,6 @@ export const reopenDeliveryBodySchema = z.strictObject({
 export const recordPaymentBodySchema = z.strictObject({
   paymentStatus: z.enum(PaymentStatus),
   note: optionalNote,
+  /** The rider who took the cash at the door; left out when it was taken at the counter or by shop staff. */
+  collectedByRiderId: z.string().trim().min(1).max(100).optional(),
 });
