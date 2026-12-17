@@ -288,6 +288,22 @@ enum ReturnCaseStatus {
   COMPLETED
 }
 
+// Where the returned product physically is. Independent of the case decision (status) and of the refund,
+// the same way an order's payment status is independent of its delivery status.
+enum ReturnGoodsStage {
+  NOT_NEEDED
+  WAITING
+  PICKUP_SCHEDULED
+  PICKED_UP
+  RECEIVED
+}
+
+// When a cash refund is handed back: at the customer's door during pickup, or after inspection at the shop.
+enum ReturnRefundTiming {
+  AT_PICKUP
+  AFTER_INSPECTION
+}
+
 model ReturnCase {
   id                   String @id @default(cuid())
   orderId              String
@@ -304,6 +320,18 @@ model ReturnCase {
   rejectedAt           DateTime?
   receivedAt           DateTime?
   completedAt          DateTime?
+  goodsStage           ReturnGoodsStage @default(WAITING)
+  refundTiming         ReturnRefundTiming @default(AFTER_INSPECTION)
+  // Pickup plan and outcome. Names are plain text until delivery staff get their own accounts.
+  pickupScheduledFor   DateTime?
+  pickupSlot           String?
+  pickupAssigneeName   String?
+  pickupAttempts       Int @default(0)
+  pickedUpAt           DateTime?
+  pickedUpByName       String?
+  // A refund counts as paid from this moment, whether handed back at the door or at the shop.
+  refundPaidAt         DateTime?
+  refundPaidByName     String?
   updatedAt            DateTime @updatedAt
   order                Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
   items                ReturnCaseItem[]
@@ -311,6 +339,8 @@ model ReturnCase {
   @@index([orderId, createdAt, id])
   @@index([status, createdAt, id])
   @@index([completedAt])
+  @@index([refundPaidAt])
+  @@index([goodsStage, pickupScheduledFor])
 }
 
 model ReturnCaseItem {
@@ -338,6 +368,9 @@ model ReturnCaseEvent {
   action             String
   adminId            String
   adminName          String
+  // Who physically did it and when, when that differs from the admin recording it (e.g. a rider's pickup).
+  performedByName    String?
+  performedAt        DateTime?
   note               String
   details            Json
   createdAt          DateTime @default(now())

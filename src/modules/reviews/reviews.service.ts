@@ -170,8 +170,8 @@ export async function moderateReview(id: string, adminId: string, action: 'appro
     const changed = await tx.review.updateMany({ where: { id, status: row.status, deletedAt: null, updatedAt: row.updatedAt }, data: { status, moderatedByAdminId: adminId, moderatedAt, moderationNote: note || null } });
     if (changed.count !== 1) throw conflict('REVIEW_POLICY', 'This review changed. Refresh and try again.');
     // Only a customer's own review notifies its author; shop-entered or imported ones have no recipient.
-    if ((action === 'approve' || action === 'reject') && row.origin === 'CUSTOMER') {
-      await emitReviewDecision(tx, { id, accountId: row.accountId, productId: row.productId, productName: row.product.name, reviewerName: row.reviewerName }, action, moderatedAt);
+    if (row.origin === 'CUSTOMER') {
+      await emitReviewDecision(tx, { id, accountId: row.accountId, productId: row.productId, productName: row.product.name, reviewerName: row.reviewerName, rating: row.rating, title: row.title, note: note || null }, action, moderatedAt);
     }
     return dto(await tx.review.findUniqueOrThrow({ where: { id }, include }), policy);
   });

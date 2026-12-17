@@ -37,7 +37,7 @@ const shorten = (value: unknown) =>
 
 async function storeInfo(): Promise<StoreInfo> {
   const info = shopInfo(await readSettings());
-  return { name: info.name, supportEmail: info.email, supportPhone: info.phone };
+  return { name: info.name, supportEmail: info.email, supportPhone: info.phone, address: info.address, hours: info.hours, whatsapp: info.whatsapp };
 }
 
 /** Stage 1: an outbox event becomes (at most) one Notification for its recipient. */

@@ -131,7 +131,7 @@ async function loadStats(customerIds?: string[]): Promise<Map<string, Stats>> {
   const [cases, cancelled] = await Promise.all([
     prisma.returnCase.findMany({
       where: customerIds ? { order: { customerId: { in: customerIds } } } : {},
-      select: { status: true, approvedAmountPaise: true, order: { select: { customerId: true } } },
+      select: { status: true, approvedAmountPaise: true, refundPaidAt: true, order: { select: { customerId: true } } },
     }),
     prisma.order.findMany({
       where: { orderStatus: 'CANCELLED', ...(customerIds ? { customerId: { in: customerIds } } : {}) },
@@ -142,7 +142,7 @@ async function loadStats(customerIds?: string[]): Promise<Map<string, Stats>> {
     const entry = stats.get(row.order.customerId) ?? { ...NO_ORDERS };
     entry.returnCount += 1;
     if (row.status === 'REQUESTED' || row.status === 'APPROVED') entry.openReturnCount += 1;
-    if (row.status === 'COMPLETED') entry.refundedPaise += row.approvedAmountPaise ?? 0;
+    if (row.refundPaidAt) entry.refundedPaise += row.approvedAmountPaise ?? 0;
     stats.set(row.order.customerId, entry);
   }
   for (const order of cancelled) {
@@ -307,7 +307,7 @@ adminCustomersRouter.get('/:id', async (req, res) => {
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       select: {
         id: true, kind: true, status: true, reason: true, requestedAmountPaise: true, approvedAmountPaise: true,
-        payoutReference: true, createdAt: true, completedAt: true, orderId: true, order: { select: { orderNumber: true } },
+        payoutReference: true, createdAt: true, completedAt: true, refundPaidAt: true, goodsStage: true, orderId: true, order: { select: { orderNumber: true } },
       },
     }),
   ]);
@@ -359,7 +359,7 @@ adminCustomersRouter.get('/:id/orders', async (req, res) => {
         id: true, orderNumber: true, orderStatus: true, paymentStatus: true, grandTotalPaise: true, createdAt: true,
         _count: { select: { items: true } },
         statusHistory: { select: { status: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
-        returnCases: { select: { status: true, kind: true, approvedAmountPaise: true } },
+        returnCases: { select: { status: true, kind: true, approvedAmountPaise: true, refundPaidAt: true } },
       },
     }),
   ]);

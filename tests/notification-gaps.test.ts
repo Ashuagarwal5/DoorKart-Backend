@@ -12,9 +12,10 @@ import {
   type PushTransport,
   setPushTransportForTests,
 } from '../src/modules/notifications/fcm.js';
-import { validateTemplateText } from '../src/modules/notifications/render.js';
+import type { NotificationContext } from '../src/modules/notifications/context.js';
+import { renderNotification, validateTemplateText } from '../src/modules/notifications/render.js';
 import { isTargetScreen } from '../src/modules/notifications/targets.js';
-import { VARIABLES } from '../src/modules/notifications/variables.js';
+import { SAMPLE_CONTEXT, SAMPLE_STORE, VARIABLES } from '../src/modules/notifications/variables.js';
 import { app, createTestAdmin, createTestBuyer, orderPayload, prisma, resetDatabase, seedFixtures, signIn, type Fixtures } from './helpers.js';
 
 class FakeTransport implements PushTransport {
@@ -83,6 +84,56 @@ describe('event registry', () => {
     expect(VARIABLES.map((v) => v.key)).not.toContain('variant_name');
     expect(validateTemplateText('{store_name}', EVENT_KEYS.ACCOUNT_REGISTERED)).toEqual([]);
     expect(validateTemplateText('{order_number}', EVENT_KEYS.ACCOUNT_REGISTERED)).toHaveLength(1);
+  });
+
+  it('offers address, order, item, return and shop details, keeping personal ones off the lock screen', () => {
+    expect(validateTemplateText('{pincode} {city} {address_line} {landmark} {delivery_name} {delivery_mobile} {item_list} {order_time} {discount}', EVENT_KEYS.ORDER_PLACED)).toEqual([]);
+    expect(validateTemplateText('{return_type} {pincode}', EVENT_KEYS.RETURN_APPROVED)).toEqual([]);
+    expect(validateTemplateText('{pincode}', EVENT_KEYS.ACCOUNT_REGISTERED)).toHaveLength(1);
+    expect(validateTemplateText('{return_type}', EVENT_KEYS.ORDER_PLACED)).toHaveLength(1);
+
+    const rendered = renderNotification(
+      { title: 'x', body: '{address_line}, {city} {pincode} | {item_list} | {order_time} | {return_type} | {store_hours}' },
+      SAMPLE_CONTEXT,
+      SAMPLE_STORE
+    );
+    expect(rendered.body).toBe('12 Park Road, New Delhi 110001 | Gel Pen Set × 1, Pencil Box × 2 | 12:00 pm | Return and refund | 9 am to 9 pm, every day');
+    expect(rendered.pushBody).toBe('your address, New Delhi 110001 | Gel Pen Set × 1, Pencil Box × 2 | 12:00 pm | Return and refund | 9 am to 9 pm, every day');
+    // Shop details that were never filled in fall back instead of leaving a gap.
+    expect(renderNotification({ title: 'x', body: 'Visit {store_address}' }, SAMPLE_CONTEXT, { name: 'DoorKart', supportEmail: null, supportPhone: null }).body).toBe('Visit our shop');
+  });
+
+  it('keeps the line breaks typed in a message, but never in a title or inside a value', () => {
+    const order = { ...SAMPLE_CONTEXT.order!, statusNote: 'Gate\nwas   locked' };
+    const rendered = renderNotification(
+      { title: 'Order\n{order_number}', body: 'Hi {username}  ,\r\n\r\n\r\n\r\nNote: {status_note}\n  Call {support_phone}.  ' },
+      { ...SAMPLE_CONTEXT, order },
+      SAMPLE_STORE
+    );
+    expect(rendered.title).toBe('Order DK-20261015-0001');
+    expect(rendered.body).toBe('Hi Rahul,\n\nNote: Gate was locked\nCall 9876543210.');
+    expect(rendered.pushBody).toBe('Hi Rahul,\n\nNote: see the app for details\nCall 9876543210.');
+  });
+
+  it('offers the review variables to review events only, and keeps free-text notes off the lock screen', () => {
+    expect(validateTemplateText('{review_rating} {review_title} {review_note}', EVENT_KEYS.REVIEW_APPROVED)).toEqual([]);
+    expect(validateTemplateText('{review_rating}', EVENT_KEYS.ORDER_PLACED)).toHaveLength(1);
+    expect(validateTemplateText('{delivery_area} {status_note} {cancelled_by}', EVENT_KEYS.ORDER_CANCELLED)).toEqual([]);
+
+    const order = { ...SAMPLE_CONTEXT.order!, statusNote: 'Gate was locked', cancelledBy: 'CUSTOMER' as const, area: 'Sector 9' };
+    const rendered = renderNotification(
+      { title: 'Cancelled by {cancelled_by}', body: '{status_note} ({delivery_area})' },
+      { ...SAMPLE_CONTEXT, order },
+      SAMPLE_STORE
+    );
+    expect(rendered.title).toBe('Cancelled by you');
+    expect(rendered.body).toBe('Gate was locked (Sector 9)');
+    expect(rendered.pushBody).toBe('see the app for details (Sector 9)');
+
+    // An older snapshot without the new fields still renders, using the fallbacks.
+    const newFields = ['area', 'statusNote', 'cancelledBy'];
+    const older = Object.fromEntries(Object.entries(order).filter(([key]) => !newFields.includes(key))) as NonNullable<NotificationContext['order']>;
+    expect(renderNotification({ title: 'x', body: 'Delivering to {delivery_area}' }, { ...SAMPLE_CONTEXT, order: older }, SAMPLE_STORE).body).toBe('Delivering to your area');
   });
 });
 

@@ -238,7 +238,7 @@ export async function sendTestNotification(templateId: string, accountEmail: str
   const definition = getEvent(template.eventKey);
   const settings = await readSettings();
   const info = shopInfo(settings);
-  const store = { name: info.name, supportEmail: info.email, supportPhone: info.phone };
+  const store = { name: info.name, supportEmail: info.email, supportPhone: info.phone, address: info.address, hours: info.hours, whatsapp: info.whatsapp };
   const rendered = renderNotification(template, SAMPLE_CONTEXT, store);
   const screen: TargetScreen = template.targetScreen && isTargetScreen(template.targetScreen)
     ? template.targetScreen

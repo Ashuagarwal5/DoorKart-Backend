@@ -30,10 +30,12 @@ describe('cancelledBy and returnSummary (pure)', () => {
   it('summarises cases with what needs the shop first', () => {
     expect(returnSummary([]).state).toBeNull();
     const summary = returnSummary([
-      { status: 'COMPLETED', kind: 'REFUND_ONLY', approvedAmountPaise: 5000 },
-      { status: 'APPROVED', kind: 'REFUND_ONLY', approvedAmountPaise: 2000 },
+      { status: 'COMPLETED', kind: 'REFUND_ONLY', approvedAmountPaise: 5000, refundPaidAt: new Date() },
+      { status: 'APPROVED', kind: 'REFUND_ONLY', approvedAmountPaise: 2000, refundPaidAt: null },
+      // Paid at the door, goods not inspected yet: already refunded, no longer owed.
+      { status: 'APPROVED', kind: 'RETURN_REFUND', approvedAmountPaise: 700, refundPaidAt: new Date() },
     ]);
-    expect(summary).toMatchObject({ total: 2, state: 'APPROVED', refundedPaise: 5000, awaitingPayoutPaise: 2000 });
+    expect(summary).toMatchObject({ total: 3, state: 'APPROVED', refundedPaise: 5700, awaitingPayoutPaise: 2000 });
   });
 });
 

@@ -51,7 +51,7 @@ describe('COD return/refund eligibility and authorization', () => {
     const response = await create(draft(order.id)); expect(response.status).toBe(201);
     const id = response.body.data.id;
     expect((await action(id,{ action:'APPROVE',approvedAmountPaise:10000 })).body.error.code).toBe('REFUND_LIMIT_EXCEEDED');
-    expect((await action(id,{ action:'COMPLETE',payoutReference:'UNPAID-1' })).status).toBe(409);
+    expect((await action(id,{ action:'PAY_REFUND',payoutReference:'UNPAID-1' })).status).toBe(409);
     expect((await admin.patch(`/api/v1/admin/orders/${order.id}/payment`).send({ paymentStatus:'COLLECTED' })).status).toBe(200);
     expect((await action(id,{ action:'APPROVE',approvedAmountPaise:10000 })).status).toBe(200);
   });
@@ -82,10 +82,11 @@ describe('refund limits, retries and cash reconciliation', () => {
     const statusHistory = await prisma.orderStatusHistory.findMany({ where:{ orderId:order.id } });
     const stock = await getStock(fixtures.products.notebook.id);
     const id = await approved(order.id,order.grandTotalPaise);
-    const done = await action(id,{ action:'COMPLETE',payoutReference:'CASH-FULL-1' });
+    const done = await action(id,{ action:'PAY_REFUND',payoutReference:'CASH-FULL-1' });
     expect(done.status).toBe(200);
-    expect(done.body.data).toMatchObject({ status:'COMPLETED',approvedAmountPaise:order.grandTotalPaise,payoutReference:'CASH-FULL-1' });
-    expect(done.body.data.events.map((event: {action:string})=>event.action)).toEqual(['REQUEST','APPROVE','COMPLETE']);
+    // Refund-only has no goods, so paying it finishes the case by itself.
+    expect(done.body.data).toMatchObject({ status:'COMPLETED',goodsStage:'NOT_NEEDED',approvedAmountPaise:order.grandTotalPaise,payoutReference:'CASH-FULL-1',refundPaidByName:'Test Admin' });
+    expect(done.body.data.events.map((event: {action:string})=>event.action)).toEqual(['REQUEST','APPROVE','PAY_REFUND','COMPLETE']);
     expect(done.body.data.events[2]).toMatchObject({ adminName:'Test Admin',details:{ paidAmountPaise:order.grandTotalPaise,method:'CASH' } });
     expect(done.body.data).not.toHaveProperty('requestFingerprint');
     expect(done.body.data.order).not.toHaveProperty('trackingToken');
@@ -103,11 +104,11 @@ describe('refund limits, retries and cash reconciliation', () => {
     const waiting = (await admin.get(`${base}/order/${order.id}`)).body.data.summary;
     expect(waiting.approvedAwaitingPaise).toBe(10000);
     expect(waiting.remainingRefundablePaise).toBe(order.grandTotalPaise-10000);
-    await action(first,{ action:'COMPLETE',payoutReference:'PART-A' });
+    await action(first,{ action:'PAY_REFUND',payoutReference:'PART-A' });
     const remaining = order.grandTotalPaise-10000;
     expect((await create(draft(order.id,remaining+1))).status).toBe(422);
     const second = await approved(order.id,remaining);
-    await action(second,{ action:'COMPLETE',payoutReference:'PART-B' });
+    await action(second,{ action:'PAY_REFUND',payoutReference:'PART-B' });
     const summary = (await admin.get(`${base}/reconciliation`)).body.data;
     expect(summary).toMatchObject({ collectedPaise:order.grandTotalPaise,refundedPaise:order.grandTotalPaise,netCashMovementPaise:0,approvedAwaitingPaise:0 });
   });
@@ -116,7 +117,7 @@ describe('refund limits, retries and cash reconciliation', () => {
     expect((await action(id,{ action:'APPROVE',approvedAmountPaise:10001 })).status).toBe(422);
     expect((await action(id,{ action:'APPROVE',approvedAmountPaise:0 })).status).toBe(422);
     expect((await action(id,{ action:'APPROVE',approvedAmountPaise:5000 })).status).toBe(200);
-    await action(id,{ action:'COMPLETE',payoutReference:'SMALLER' });
+    await action(id,{ action:'PAY_REFUND',payoutReference:'SMALLER' });
     expect((await admin.get(`${base}/order/${order.id}`)).body.data.summary.completedRefundPaise).toBe(5000);
   });
   it('serializes concurrent creation and replays identical request IDs', async () => {
@@ -136,22 +137,23 @@ describe('refund limits, retries and cash reconciliation', () => {
   });
   it('records a payout once even with concurrent retries, and rejects changed retry payloads', async () => {
     const order = await delivered(); const id = await approved(order.id);
-    const input = { requestId:randomUUID(),action:'COMPLETE',payoutReference:'EXACT-RETRY' };
+    const input = { requestId:randomUUID(),action:'PAY_REFUND',payoutReference:'EXACT-RETRY' };
     const results = await Promise.all([action(id,input),action(id,input),action(id,input)]);
     expect(results.map(r=>r.status)).toEqual([200,200,200]);
+    expect(await prisma.returnCaseEvent.count({ where:{ caseId:id,action:'PAY_REFUND' } })).toBe(1);
     expect(await prisma.returnCaseEvent.count({ where:{ caseId:id,action:'COMPLETE' } })).toBe(1);
     expect((await action(id,{ ...input,payoutReference:'CHANGED' })).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
-    expect((await action(id,{ action:'COMPLETE',payoutReference:'NEW-KEY' })).status).toBe(409);
+    expect((await action(id,{ action:'PAY_REFUND',payoutReference:'NEW-KEY' })).status).toBe(409);
     expect((await action(id,{ action:'REJECT' })).status).toBe(409);
   });
   it('requires a unique payout reference across orders and rolls back duplicate payout attempts', async () => {
     const first = await delivered(); const other = await delivered();
     const a = await approved(first.id); const b = await approved(other.id);
-    expect((await action(a,{ action:'COMPLETE' })).status).toBe(409);
-    await action(a,{ action:'COMPLETE',payoutReference:'RECEIPT-ONE' });
-    expect((await action(b,{ action:'COMPLETE',payoutReference:'receipt-one' })).status).toBe(409);
-    expect((await prisma.returnCase.findUniqueOrThrow({ where:{id:b} })).status).toBe('APPROVED');
-    expect(await prisma.returnCaseEvent.count({ where:{caseId:b,action:'COMPLETE'} })).toBe(0);
+    expect((await action(a,{ action:'PAY_REFUND' })).status).toBe(400);
+    await action(a,{ action:'PAY_REFUND',payoutReference:'RECEIPT-ONE' });
+    expect((await action(b,{ action:'PAY_REFUND',payoutReference:'receipt-one' })).status).toBe(409);
+    expect(await prisma.returnCase.findUniqueOrThrow({ where:{id:b} })).toMatchObject({ status:'APPROVED',refundPaidAt:null });
+    expect(await prisma.returnCaseEvent.count({ where:{caseId:b,action:'PAY_REFUND'} })).toBe(0);
   });
   it('releases approved commitments on rejection while retaining immutable action history', async () => {
     const order = await delivered(); const id = await approved(order.id);
@@ -162,9 +164,10 @@ describe('refund limits, retries and cash reconciliation', () => {
   });
   it('reconciles by collection and payout IST dates independently of order date', async () => {
     const order = await delivered(); const id = await approved(order.id);
-    await action(id,{action:'COMPLETE',payoutReference:'DATE-TEST'});
+    await action(id,{action:'PAY_REFUND',payoutReference:'DATE-TEST'});
     await prisma.order.update({where:{id:order.id},data:{paymentCollectedAt:new Date('2026-10-12T18:29:59.000Z')}});
-    await prisma.returnCase.update({where:{id},data:{completedAt:new Date('2026-10-12T18:30:00.000Z')}});
+    // Refunds count on the day the cash was handed back, not the day the case closed.
+    await prisma.returnCase.update({where:{id},data:{refundPaidAt:new Date('2026-10-12T18:30:00.000Z'),completedAt:new Date('2026-10-20T10:00:00.000Z')}});
     const previous = (await admin.get(`${base}/reconciliation?from=2026-10-12&to=2026-10-12`)).body.data;
     const today = (await admin.get(`${base}/reconciliation?from=2026-10-13&to=2026-10-13`)).body.data;
     expect(previous).toMatchObject({collectedPaise:order.grandTotalPaise,refundedPaise:0});
@@ -185,12 +188,13 @@ describe('physical returns and explicit audited restocking', () => {
     const stock = await getStock(fixtures.products.notebook.id);
     expect(stock).toEqual({stockQuantity:8,reservedQuantity:0});
     expect((await action(id,{action:'RESTOCK',itemId:item.id})).status).toBe(409);
-    expect((await action(id,{action:'COMPLETE',payoutReference:'TOO-SOON'})).status).toBe(409);
+    expect((await action(id,{action:'PAY_REFUND',payoutReference:'TOO-SOON'})).status).toBe(409);
     const received = await action(id,{action:'RECEIVE',items:[{itemId:item.id,receivedQuantity:2,sellableQuantity:1,conditionNote:'One good; one broken and quarantined'}]});
     expect(received.status).toBe(200);
     expect(await getStock(fixtures.products.notebook.id)).toEqual(stock);
     expect((await action(id,{action:'REJECT'})).status).toBe(409);
-    expect((await action(id,{action:'COMPLETE',payoutReference:'AFTER-INSPECTION'})).status).toBe(200);
+    const paid = await action(id,{action:'PAY_REFUND',payoutReference:'AFTER-INSPECTION'});
+    expect(paid.body.data).toMatchObject({ status:'COMPLETED',goodsStage:'RECEIVED' });
     expect(await getStock(fixtures.products.notebook.id)).toEqual(stock);
   });
   it('restocks only inspected sellable units once with linked order/admin audit', async () => {
@@ -206,7 +210,7 @@ describe('physical returns and explicit audited restocking', () => {
   });
   it('rejects forged receipt quantities, unrelated items, duplicate inspections and non-sellable restock', async () => {
     const {id,item}=await returning();
-    for(const line of [ {itemId:'forged',receivedQuantity:2,sellableQuantity:1,conditionNote:'Checked'}, {itemId:item.id,receivedQuantity:1,sellableQuantity:1,conditionNote:'Checked'}, {itemId:item.id,receivedQuantity:2,sellableQuantity:3,conditionNote:'Checked'} ]) {
+    for(const line of [ {itemId:'forged',receivedQuantity:2,sellableQuantity:1,conditionNote:'Checked'}, {itemId:item.id,receivedQuantity:3,sellableQuantity:1,conditionNote:'Checked'}, {itemId:item.id,receivedQuantity:2,sellableQuantity:3,conditionNote:'Checked'} ]) {
       expect((await action(id,{action:'RECEIVE',items:[line]})).status).toBe(409);
     }
     const inspection={action:'RECEIVE',items:[{itemId:item.id,receivedQuantity:2,sellableQuantity:0,conditionNote:'Both damaged, do not sell'}]};
@@ -216,9 +220,10 @@ describe('physical returns and explicit audited restocking', () => {
   });
   it('completes return-only without cash collection or payout, and prevents returning the same units again', async () => {
     const {order,id,item}=await returning('RETURN_ONLY',false);
-    await action(id,{action:'RECEIVE',items:[{itemId:item.id,receivedQuantity:2,sellableQuantity:0,conditionNote:'Defective units retained'}]});
-    expect((await action(id,{action:'COMPLETE',payoutReference:'NOT-A-PAYOUT'})).status).toBe(409);
-    expect((await action(id,{action:'COMPLETE'})).status).toBe(200);
+    const received = await action(id,{action:'RECEIVE',items:[{itemId:item.id,receivedQuantity:2,sellableQuantity:0,conditionNote:'Defective units retained'}]});
+    // Nothing is owed on a return-only case, so receiving the goods finishes it.
+    expect(received.body.data).toMatchObject({ status:'COMPLETED',payoutReference:null,refundPaidAt:null });
+    expect((await action(id,{action:'PAY_REFUND',payoutReference:'NOT-A-PAYOUT'})).status).toBe(409);
     expect((await create(draft(order.id,0,{kind:'RETURN_ONLY',items:[{orderItemId:order.item.id,quantity:1}]}))).status).toBe(422);
     expect((await admin.get(`${base}/order/${order.id}`)).body.data.summary.completedRefundPaise).toBe(0);
   });

@@ -4,6 +4,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { encryptSecret } from '../src/lib/secrets.js';
+import { setGoogleVerifier } from '../src/modules/accounts/google.service.js';
 import { runDispatchCycle } from '../src/modules/notifications/dispatcher.js';
 import { EVENT_DEFINITIONS } from '../src/modules/notifications/events.js';
 import {
@@ -124,6 +125,40 @@ describe('order and payment events', () => {
     expect(await prisma.notification.count()).toBe(6);
   });
 
+  it('records who cancelled, the status note and the delivery area in the snapshot', async () => {
+    const byCustomer = await placeFor(buyer, 1);
+    expect((await request(app).post(`/api/v1/account/orders/${byCustomer.orderNumber}/cancel`).auth(buyer.token, { type: 'bearer' })).status).toBe(200);
+    const byShop = await placeFor(buyer, 1);
+    expect((await admin.patch(`/api/v1/admin/orders/${byShop.id}/status`).send({ status: 'CANCELLED', note: 'Out of stock today' })).status).toBe(200);
+
+    const cancellations = await prisma.notificationEvent.findMany({ where: { eventKey: 'ORDER_CANCELLED' }, orderBy: { createdAt: 'asc' } });
+    const orders = cancellations.map((event) => (event.payload as { order: Record<string, unknown> }).order);
+    expect(orders[0]).toMatchObject({ cancelledBy: 'CUSTOMER', statusNote: 'Cancelled by customer', area: expect.any(String) });
+    // The shop turned it down before confirming it, which customers see as "the shop".
+    expect(orders[1]).toMatchObject({ cancelledBy: 'REJECTED', statusNote: 'Out of stock today' });
+
+    const placed = await prisma.notificationEvent.findFirstOrThrow({ where: { eventKey: 'ORDER_PLACED' } });
+    expect((placed.payload as { order: Record<string, unknown> }).order.cancelledBy).toBeNull();
+  });
+
+  it('announces a reopened delivery with its correction note, and an undone cash collection without the reason', async () => {
+    await createTestAdmin({ email: 'owner@example.test', role: 'SUPER_ADMIN' });
+    const owner = await signIn('owner@example.test');
+    const reopened = await placeFor(buyer, 1);
+    await advance(admin, reopened.id, ['CONFIRMED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED']);
+    expect((await owner.post(`/api/v1/admin/orders/${reopened.id}/reopen-delivery`).send({ reason: 'Marked delivered by mistake' })).status).toBe(200);
+    const reopenEvent = await prisma.notificationEvent.findFirstOrThrow({ where: { eventKey: 'ORDER_DELIVERY_REOPENED' } });
+    expect((reopenEvent.payload as { order: Record<string, unknown> }).order.statusNote).toBe('Correction: Marked delivered by mistake');
+
+    const paid = await placeFor(buyer, 1);
+    await advance(admin, paid.id, ['CONFIRMED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED']);
+    expect((await admin.patch(`/api/v1/admin/orders/${paid.id}/payment`).send({ paymentStatus: 'COLLECTED' })).status).toBe(200);
+    expect((await owner.post(`/api/v1/admin/orders/${paid.id}/undo-collection`).send({ reason: 'Wrong order ticked by staff' })).status).toBe(200);
+    const undone = await prisma.notificationEvent.findFirstOrThrow({ where: { eventKey: 'PAYMENT_COLLECTION_UNDONE' } });
+    expect(undone.entityId).toBe(paid.id);
+    expect(JSON.stringify(undone.payload)).not.toContain('Wrong order ticked');
+  });
+
   it('notifies on customer cancellation without disturbing stock release', async () => {
     const before = await getStock(fixtures.products.notebook.id);
     const order = await placeFor(buyer, 3);
@@ -199,11 +234,15 @@ describe('return and refund events', () => {
     });
     expect(created.status).toBe(201);
     const id = created.body.data.id as string;
+    // The case type travels with every return event; the shop's reason does not.
+    const requested = await prisma.notificationEvent.findFirstOrThrow({ where: { eventKey: 'RETURN_REQUESTED' } });
+    expect((requested.payload as { return: Record<string, unknown> }).return).toMatchObject({ kind: 'REFUND_ONLY' });
+    expect(JSON.stringify(requested.payload)).not.toContain('damaged packaging');
     expect((await act(id, { action: 'APPROVE', approvedAmountPaise: 10000 })).status).toBe(200);
-    const completeId = randomUUID();
-    expect((await act(id, { action: 'COMPLETE', payoutReference: 'RCPT-77' }, completeId)).status).toBe(200);
-    // The same completion retried must not notify again.
-    expect((await act(id, { action: 'COMPLETE', payoutReference: 'RCPT-77' }, completeId)).status).toBe(200);
+    const payId = randomUUID();
+    expect((await act(id, { action: 'PAY_REFUND', payoutReference: 'RCPT-77' }, payId)).status).toBe(200);
+    // The same payment retried must not notify again.
+    expect((await act(id, { action: 'PAY_REFUND', payoutReference: 'RCPT-77' }, payId)).status).toBe(200);
 
     expect((await eventKeys()).sort()).toEqual(
       ['REFUND_COMPLETED', 'RETURN_APPROVED', 'RETURN_COMPLETED', 'RETURN_REQUESTED']
@@ -213,6 +252,28 @@ describe('return and refund events', () => {
     const refund = await prisma.notification.findFirstOrThrow({ where: { eventKey: 'REFUND_COMPLETED' } });
     expect(refund.accountId).toBe(buyer.id);
     expect(refund.targetScreen).toBe('ORDER_DETAIL');
+  });
+
+  it('announces received return goods, listing only what came back', async () => {
+    const order = await placeFor(buyer, 2);
+    await advance(admin, order.id, ['CONFIRMED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERED']);
+    await admin.patch(`/api/v1/admin/orders/${order.id}/payment`).send({ paymentStatus: 'COLLECTED' });
+    const line = await prisma.orderItem.findFirstOrThrow({ where: { orderId: order.id } });
+    const created = await admin.post(base).send({
+      clientRequestId: randomUUID(), orderId: order.id, kind: 'RETURN_REFUND',
+      reason: 'Wrong colour', requestedAmountPaise: 1000, items: [{ orderItemId: line.id, quantity: 2 }],
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.data.id as string;
+    expect((await act(id, { action: 'APPROVE', approvedAmountPaise: 1000 })).status).toBe(200);
+    const item = created.body.data.items[0] as { id: string };
+    // Two units were asked for; only one came back.
+    expect((await act(id, { action: 'RECEIVE', items: [{ itemId: item.id, receivedQuantity: 1, sellableQuantity: 1, conditionNote: 'Unopened' }] })).status).toBe(200);
+
+    const received = await prisma.notificationEvent.findFirstOrThrow({ where: { eventKey: 'RETURN_ITEMS_RECEIVED' } });
+    expect((received.payload as { return: Record<string, unknown> }).return).toMatchObject({
+      kind: 'RETURN_REFUND', items: [{ name: line.productName, quantity: 1 }],
+    });
   });
 
   it('queues no notification for a refused action', async () => {
@@ -270,6 +331,27 @@ describe('account and review events', () => {
     return submitted.body.data.id as string;
   }
 
+  it('notifies a real change of name or mobile once, and a Google link', async () => {
+    const save = (body: object) => request(app).patch('/api/v1/account/me').auth(buyer.token, { type: 'bearer' }).send(body);
+    expect((await save({ fullName: 'Asha Rao' })).status).toBe(200);
+    expect((await save({ fullName: 'Asha Rao' })).status).toBe(200);
+    const changes = await prisma.notificationEvent.findMany({ where: { eventKey: 'ACCOUNT_DETAILS_CHANGED' } });
+    expect(changes).toHaveLength(1);
+    expect((changes[0]!.payload as { customer: { name: string } }).customer.name).toBe('Asha Rao');
+
+    await createTestAdmin({ email: 'owner@example.test', role: 'SUPER_ADMIN' });
+    const owner = await signIn('owner@example.test');
+    expect((await owner.patch('/api/v1/admin/settings').send({ changes: { 'auth.googleEnabled': 'true', 'google.webClientId': 'web-id.apps.googleusercontent.com' } })).status).toBe(200);
+    const account = await prisma.account.findUniqueOrThrow({ where: { id: buyer.id } });
+    setGoogleVerifier(async () => ({ subject: 'google-sub-9', email: account.email, emailVerified: true, name: 'Asha Rao' }));
+    try {
+      expect((await request(app).post('/api/v1/account/google/link').auth(buyer.token, { type: 'bearer' }).send({ idToken: 'x'.repeat(40) })).status).toBe(200);
+    } finally {
+      setGoogleVerifier(null);
+    }
+    expect(await prisma.notificationEvent.count({ where: { eventKey: 'ACCOUNT_GOOGLE_LINKED', accountId: buyer.id } })).toBe(1);
+  });
+
   it('tells the author when their review is approved or rejected', async () => {
     const approvedId = await pendingReview();
     const approve = await admin.post(`/api/v1/admin/reviews/${approvedId}/moderate`).send({ action: 'approve', note: 'ok' });
@@ -284,12 +366,30 @@ describe('account and review events', () => {
     expect(await eventKeys()).toEqual(['REVIEW_APPROVED', 'REVIEW_REJECTED']);
   });
 
-  it('does not notify for hide/restore or for shop-entered reviews', async () => {
+  it('puts the rating, title and the shop’s note in a review decision', async () => {
+    const id = await pendingReview();
+    expect((await admin.post(`/api/v1/admin/reviews/${id}/moderate`).send({ action: 'reject', note: 'Please remove the phone number.' })).status).toBe(200);
+    const event = await prisma.notificationEvent.findFirstOrThrow({ where: { eventKey: 'REVIEW_REJECTED' } });
+    expect((event.payload as { review: unknown }).review).toEqual({ rating: 5, title: 'Good quality', note: 'Please remove the phone number.' });
+  });
+
+  it('tells the author when their review is hidden or restored, but never notifies for shop-entered reviews', async () => {
     const id = await pendingReview();
     await admin.post(`/api/v1/admin/reviews/${id}/moderate`).send({ action: 'approve' });
     await prisma.notificationEvent.deleteMany();
     expect((await admin.post(`/api/v1/admin/reviews/${id}/moderate`).send({ action: 'hide' })).status).toBe(200);
     expect((await admin.post(`/api/v1/admin/reviews/${id}/moderate`).send({ action: 'restore' })).status).toBe(200);
+    expect(await eventKeys()).toEqual(['REVIEW_HIDDEN', 'REVIEW_RESTORED']);
+    await prisma.notificationEvent.deleteMany();
+
+    const manual = await admin.post('/api/v1/admin/reviews').send({
+      productId: fixtures.products.notebook.id, rating: 4, title: 'From the shop counter', content: 'Customer said it was good.',
+      origin: 'ADMIN_ENTERED', sourceLabel: 'In-store feedback card',
+    });
+    expect(manual.status).toBe(201);
+    for (const action of ['approve', 'hide', 'restore']) {
+      expect((await admin.post(`/api/v1/admin/reviews/${manual.body.data.id}/moderate`).send({ action })).status).toBe(200);
+    }
     expect(await prisma.notificationEvent.count()).toBe(0);
   });
 });

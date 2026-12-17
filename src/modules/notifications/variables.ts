@@ -2,9 +2,11 @@ import type { NotificationContext } from './context.js';
 import {
   formatInr,
   formatIstDate,
+  formatIstTime,
   orderStatusLabel,
   paymentMethodLabel,
   paymentStatusLabel,
+  returnKindLabel,
   returnStatusLabel,
 } from './format.js';
 
@@ -14,9 +16,17 @@ import {
  * templates. Adding a variable means adding one entry here and naming its group in events.ts.
  */
 
-export type VariableGroup = 'customer' | 'order' | 'product' | 'return' | 'store';
+export type VariableGroup = 'customer' | 'order' | 'delivery' | 'product' | 'return' | 'review' | 'store';
 
-export type StoreInfo = { name: string; supportEmail: string | null; supportPhone: string | null };
+export type StoreInfo = {
+  name: string;
+  supportEmail: string | null;
+  supportPhone: string | null;
+  /** From Settings → Shop details. Optional so older callers and tests keep working. */
+  address?: string | null;
+  hours?: string | null;
+  whatsapp?: string | null;
+};
 
 export type VariableDefinition = {
   key: string;
@@ -44,13 +54,22 @@ function productSummary(context: NotificationContext): string | null {
   return items.length === 1 ? first : `${first} and ${items.length - 1} more`;
 }
 
+const CANCELLED_BY_TEXT = { CUSTOMER: 'you', REJECTED: 'the shop', SHOP: 'the shop' } as const;
+
+/** "Pencil Box × 2, Gel Pen Set × 1": every line, flattened and later shortened to fit. */
+function itemList(context: NotificationContext): string | null {
+  const items = context.items ?? [];
+  return items.length === 0 ? null : items.map((item) => `${item.name} × ${item.quantity}`).join(', ');
+}
+
 function refundStatus(context: NotificationContext): string | null {
   const value = context.return;
   if (!value) return null;
   const amount = value.refundAmountPaise ?? 0;
   if (value.status === 'REJECTED') return 'Rejected';
   if (amount === 0) return 'No refund due';
-  if (value.status === 'COMPLETED') return 'Refunded';
+  // A receipt means the cash went back, even while the case waits for its goods to be inspected.
+  if (value.status === 'COMPLETED' || value.reference) return 'Refunded';
   if (value.status === 'APPROVED') return 'Approved';
   return 'Requested';
 }
@@ -102,6 +121,11 @@ export const VARIABLES: VariableDefinition[] = [
     resolve: (c) => (c.order ? formatInr(c.order.deliveryChargePaise) : null),
   },
   {
+    key: 'discount', label: 'Discount', description: 'Discount on the order in rupees (₹0.00 when none).',
+    group: 'order', type: 'currency', fallback: '', sample: '₹0.00',
+    resolve: (c) => (c.order && c.order.discountPaise !== undefined ? formatInr(c.order.discountPaise) : null),
+  },
+  {
     key: 'payment_method', label: 'Payment method', description: 'Cash on Delivery.',
     group: 'order', type: 'text', fallback: '', sample: 'Cash on Delivery',
     resolve: (c) => (c.order ? paymentMethodLabel(c.order.paymentMethod) : null),
@@ -117,19 +141,85 @@ export const VARIABLES: VariableDefinition[] = [
     resolve: (c) => (c.order ? formatIstDate(c.order.createdAt) : null),
   },
   {
+    key: 'order_time', label: 'Order time', description: 'IST time the order was placed, like 2:35 pm.',
+    group: 'order', type: 'text', fallback: '', sample: '12:00 pm',
+    resolve: (c) => (c.order ? formatIstTime(c.order.createdAt) : null),
+  },
+  {
     key: 'delivery_date', label: 'Delivery date', description: 'IST calendar date of delivery, once delivered.',
     group: 'order', type: 'date', fallback: 'soon', sample: '16 Oct 2026',
     resolve: (c) => (c.order?.deliveredAt ? formatIstDate(c.order.deliveredAt) : null),
   },
   {
+    key: 'cancelled_date', label: 'Cancelled date', description: 'IST calendar date the order was cancelled, once cancelled.',
+    group: 'order', type: 'date', fallback: '', sample: '15 Oct 2026',
+    resolve: (c) => (c.order?.cancelledAt ? formatIstDate(c.order.cancelledAt) : null),
+  },
+  {
+    key: 'payment_date', label: 'Payment date', description: 'IST calendar date the cash was collected, once collected.',
+    group: 'order', type: 'date', fallback: '', sample: '16 Oct 2026',
+    resolve: (c) => (c.order?.paymentCollectedAt ? formatIstDate(c.order.paymentCollectedAt) : null),
+  },
+  {
     key: 'delivery_address', label: 'Delivery address', description: 'Shown in the inbox only; push shows a generic phrase.',
-    group: 'order', type: 'text', sensitive: true, fallback: 'your delivery address', sample: '12 Park Road, Sector 4',
+    group: 'delivery', type: 'text', sensitive: true, fallback: 'your delivery address', sample: '12 Park Road, Sector 4',
     resolve: (c) => c.order?.address || null,
+  },
+  {
+    key: 'delivery_area', label: 'Delivery area', description: 'The delivery area chosen at checkout.',
+    group: 'delivery', type: 'text', fallback: 'your area', sample: 'Sector 4',
+    resolve: (c) => c.order?.area || null,
+  },
+  {
+    key: 'address_line', label: 'Address line', description: 'House and street lines of the delivery address. Inbox only.',
+    group: 'delivery', type: 'text', sensitive: true, fallback: 'your address', sample: '12 Park Road',
+    resolve: (c) => c.order?.addressLine || null,
+  },
+  {
+    key: 'landmark', label: 'Landmark', description: 'The landmark given with the address, when there is one. Inbox only.',
+    group: 'delivery', type: 'text', sensitive: true, fallback: '', sample: 'Near City Hospital',
+    resolve: (c) => c.order?.landmark || null,
+  },
+  {
+    key: 'city', label: 'City', description: 'City of the delivery address.',
+    group: 'delivery', type: 'text', fallback: '', sample: 'New Delhi',
+    resolve: (c) => c.order?.city || null,
+  },
+  {
+    key: 'pincode', label: 'Pincode', description: 'Pincode of the delivery address.',
+    group: 'delivery', type: 'text', fallback: '', sample: '110001',
+    resolve: (c) => c.order?.pincode || null,
+  },
+  {
+    key: 'delivery_name', label: 'Delivery name', description: 'The name given for delivery on the order (can differ from the account name).',
+    group: 'delivery', type: 'text', fallback: 'you', sample: 'Rahul Sharma',
+    resolve: (c) => c.order?.recipientName || null,
+  },
+  {
+    key: 'delivery_mobile', label: 'Delivery mobile', description: 'The mobile number given for delivery on the order. Inbox only.',
+    group: 'delivery', type: 'text', sensitive: true, fallback: 'your number', sample: '9876543210',
+    resolve: (c) => c.order?.recipientPhone || null,
+  },
+  {
+    key: 'status_note', label: 'Status note',
+    description: 'The note added with this status change, such as a cancellation or failed-delivery reason. Customers already see it in their order history. Inbox only.',
+    group: 'order', type: 'text', sensitive: true, fallback: 'see the app for details', sample: 'Customer was not at home',
+    resolve: (c) => c.order?.statusNote || null,
+  },
+  {
+    key: 'cancelled_by', label: 'Cancelled by', description: 'For a cancellation: "you" when the customer cancelled, otherwise "the shop". Empty for other events.',
+    group: 'order', type: 'text', fallback: '', sample: 'the shop',
+    resolve: (c) => (c.order?.cancelledBy ? CANCELLED_BY_TEXT[c.order.cancelledBy] : null),
   },
   {
     key: 'product_summary', label: 'Product summary', description: 'One product name, or "Name and 2 more".',
     group: 'product', type: 'text', fallback: 'your items', sample: 'Pencil Box and 2 more',
     resolve: (c) => productSummary(c),
+  },
+  {
+    key: 'item_list', label: 'Item list', description: 'Every product with its quantity, like "Pencil Box × 2, Gel Pen Set × 1"; shortened when long.',
+    group: 'product', type: 'text', fallback: 'your items', sample: 'Gel Pen Set × 1, Pencil Box × 2',
+    resolve: (c) => itemList(c),
   },
   {
     key: 'item_count', label: 'Number of products', description: 'Distinct product lines.',
@@ -175,6 +265,26 @@ export const VARIABLES: VariableDefinition[] = [
     resolve: (c) => (c.return ? returnStatusLabel(c.return.status) : null),
   },
   {
+    key: 'return_type', label: 'Return type', description: 'Return only, Refund only, or Return and refund.',
+    group: 'return', type: 'text', fallback: '', sample: 'Return and refund',
+    resolve: (c) => (c.return?.kind ? returnKindLabel(c.return.kind) : null),
+  },
+  {
+    key: 'return_items', label: 'Returned items', description: 'The products in the return with their quantities, like "Pencil Box × 1"; shortened when long.',
+    group: 'return', type: 'text', fallback: 'your items', sample: 'Pencil Box × 1',
+    resolve: (c) => (c.return?.items?.length ? c.return.items.map((item) => `${item.name} × ${item.quantity}`).join(', ') : null),
+  },
+  {
+    key: 'pickup_date', label: 'Pickup date', description: 'The day the shop plans to collect the returned goods.',
+    group: 'return', type: 'date', fallback: 'soon', sample: '17 Dec 2026',
+    resolve: (c) => (c.return?.pickupDate ? formatIstDate(c.return.pickupDate) : null),
+  },
+  {
+    key: 'pickup_slot', label: 'Pickup time', description: 'The pickup time slot, like "4–6 pm", when the shop set one.',
+    group: 'return', type: 'text', fallback: '', sample: '4–6 pm',
+    resolve: (c) => c.return?.pickupSlot || null,
+  },
+  {
     key: 'refund_amount', label: 'Refund amount', description: 'Approved refund in rupees; the requested amount before approval.',
     group: 'return', type: 'currency', fallback: '', sample: '₹349.00',
     resolve: (c) => (c.return && c.return.refundAmountPaise !== null ? formatInr(c.return.refundAmountPaise) : null),
@@ -188,6 +298,22 @@ export const VARIABLES: VariableDefinition[] = [
     key: 'refund_reference', label: 'Refund reference', description: 'Receipt reference recorded when the refund was paid.',
     group: 'return', type: 'text', fallback: '', sample: 'RCPT-1042',
     resolve: (c) => c.return?.reference || null,
+  },
+  {
+    key: 'review_rating', label: 'Review rating', description: 'The star rating the customer gave, 1 to 5.',
+    group: 'review', type: 'number', fallback: '', sample: '4',
+    resolve: (c) => (c.review ? String(c.review.rating) : null),
+  },
+  {
+    key: 'review_title', label: 'Review title', description: 'The headline of the customer\'s review.',
+    group: 'review', type: 'text', fallback: 'your review', sample: 'Sturdy and good value',
+    resolve: (c) => c.review?.title || null,
+  },
+  {
+    key: 'review_note', label: 'Note to the reviewer',
+    description: 'The note the shop wrote when approving or rejecting. The customer also sees it on their review. Inbox only.',
+    group: 'review', type: 'text', sensitive: true, fallback: 'see My reviews for details', sample: 'Please remove the phone number from the text.',
+    resolve: (c) => c.review?.note || null,
   },
   {
     key: 'store_name', label: 'Store name', description: 'The shop name.',
@@ -204,6 +330,21 @@ export const VARIABLES: VariableDefinition[] = [
     group: 'store', type: 'text', fallback: 'our support team', sample: '9876543210',
     resolve: (_c, s) => s.supportPhone,
   },
+  {
+    key: 'store_whatsapp', label: 'Store WhatsApp', description: 'From Settings → Shop details.',
+    group: 'store', type: 'text', fallback: 'our support team', sample: '9876543210',
+    resolve: (_c, s) => s.whatsapp ?? null,
+  },
+  {
+    key: 'store_address', label: 'Store address', description: 'From Settings → Shop details.',
+    group: 'store', type: 'text', fallback: 'our shop', sample: 'Shop 4, Main Market',
+    resolve: (_c, s) => s.address ?? null,
+  },
+  {
+    key: 'store_hours', label: 'Store hours', description: 'From Settings → Shop details.',
+    group: 'store', type: 'text', fallback: '', sample: '9 am to 9 pm, every day',
+    resolve: (_c, s) => s.hours ?? null,
+  },
 ];
 
 const BY_KEY = new Map(VARIABLES.map((variable) => [variable.key, variable]));
@@ -218,6 +359,18 @@ export const SAMPLE_CONTEXT: NotificationContext = {
     subtotalPaise: 69900, deliveryChargePaise: 5000, totalPaise: 74900,
     createdAt: '2026-10-15T06:30:00.000Z', deliveredAt: '2026-10-16T09:00:00.000Z',
     address: '12 Park Road, Sector 4, Pincode 110001',
+    area: 'Sector 4',
+    recipientName: 'Rahul Sharma',
+    recipientPhone: '9876543210',
+    addressLine: '12 Park Road',
+    landmark: 'Near City Hospital',
+    city: 'New Delhi',
+    pincode: '110001',
+    discountPaise: 0,
+    cancelledAt: null,
+    paymentCollectedAt: '2026-10-16T09:05:00.000Z',
+    statusNote: 'Customer was not at home',
+    cancelledBy: 'SHOP',
   },
   items: [
 
@@ -225,10 +378,12 @@ export const SAMPLE_CONTEXT: NotificationContext = {
     { name: 'Gel Pen Set', quantity: 1, unitPricePaise: 15000, packLabel: 'Pack of 5' },
     { name: 'Pencil Box', quantity: 2, unitPricePaise: 34900, packLabel: null },
   ],
-  return: { id: 'cmretrn4f2a9c', status: 'COMPLETED', refundAmountPaise: 34900, reference: 'RCPT-1042' },
+  return: { id: 'cmretrn4f2a9c', status: 'COMPLETED', refundAmountPaise: 34900, reference: 'RCPT-1042', kind: 'RETURN_REFUND', items: [{ name: 'Pencil Box', quantity: 1 }], pickupDate: '2026-12-16T18:30:00.000Z', pickupSlot: '4–6 pm' },
   productId: 'sample-product',
+  review: { rating: 4, title: 'Sturdy and good value', note: 'Thank you for the detailed review.' },
 };
 
 export const SAMPLE_STORE: StoreInfo = {
   name: 'DoorKart', supportEmail: 'support@doorkart.in', supportPhone: '9876543210',
+  address: 'Shop 4, Main Market', hours: '9 am to 9 pm, every day', whatsapp: '9876543210',
 };

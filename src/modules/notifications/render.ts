@@ -1,6 +1,6 @@
 import type { NotificationContext } from './context.js';
 import { getEvent } from './events.js';
-import { cleanText, truncate } from './format.js';
+import { cleanMultiline, cleanText, truncate } from './format.js';
 import { getVariable, type StoreInfo, VARIABLES } from './variables.js';
 
 export const TITLE_MAX = 65;
@@ -39,13 +39,18 @@ export function validateTemplateText(text: string, eventKey: string): string[] {
 
 export type RenderMode = 'inbox' | 'push';
 
-/** Substitutes variables with safe, formatted values. Never throws and never leaves a raw placeholder. */
+/**
+ * Substitutes variables with safe, formatted values. Never throws and never leaves a raw
+ * placeholder. Values are always flattened to a single line; with `multiline` the template's
+ * own line breaks are kept (the message), otherwise they are joined (the title).
+ */
 export function renderText(
   text: string,
   context: NotificationContext,
   store: StoreInfo,
   mode: RenderMode,
-  max: number
+  max: number,
+  multiline = false
 ): string {
   const rendered = text.replace(PLACEHOLDER, (_whole, key: string) => {
     const variable = getVariable(key);
@@ -55,7 +60,9 @@ export function renderText(
     const clean = value === null ? '' : cleanText(value).replace(/[{}]/g, '');
     return truncate(clean === '' ? variable.fallback : clean, VALUE_MAX);
   });
-  return truncate(cleanText(rendered).replace(/\s+([,.!?])/g, '$1'), max);
+  const tidy = multiline ? cleanMultiline(rendered) : cleanText(rendered);
+  // A space left before punctuation by an empty value is dropped; a line break is not.
+  return truncate(tidy.replace(/[ \t]+([,.!?])/g, '$1'), max);
 }
 
 export function renderNotification(
@@ -65,8 +72,8 @@ export function renderNotification(
 ) {
   return {
     title: renderText(template.title, context, store, 'inbox', TITLE_MAX),
-    body: renderText(template.body, context, store, 'inbox', BODY_MAX),
+    body: renderText(template.body, context, store, 'inbox', BODY_MAX, true),
     pushTitle: renderText(template.title, context, store, 'push', TITLE_MAX),
-    pushBody: renderText(template.body, context, store, 'push', BODY_MAX),
+    pushBody: renderText(template.body, context, store, 'push', BODY_MAX, true),
   };
 }

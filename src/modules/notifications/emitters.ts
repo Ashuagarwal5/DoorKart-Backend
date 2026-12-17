@@ -1,4 +1,5 @@
 import type { OrderStatus } from '../../generated/prisma/client.js';
+import { cancelledBy } from '../../lib/order-cancel.js';
 import type { TransactionClient } from '../../lib/prisma.js';
 import { MAX_CONTEXT_ITEMS, type NotificationContext } from './context.js';
 import { EVENT_KEYS, type EventKey } from './events.js';
@@ -40,7 +41,8 @@ async function orderSnapshot(tx: TransactionClient, orderId: string) {
     where: { id: orderId },
     select: {
       id: true, accountId: true, orderNumber: true, orderStatus: true, paymentMethod: true, paymentStatus: true,
-      subtotalPaise: true, deliveryChargePaise: true, grandTotalPaise: true, createdAt: true, deliveredAt: true,
+      subtotalPaise: true, deliveryChargePaise: true, discountPaise: true, grandTotalPaise: true, createdAt: true, deliveredAt: true,
+      cancelledAt: true, paymentCollectedAt: true,
       customerName: true, customerPhone: true, addressLine1: true, addressLine2: true, landmark: true,
       area: true, city: true, pincode: true,
       account: { select: { fullName: true, email: true } },
@@ -72,6 +74,16 @@ async function orderSnapshot(tx: TransactionClient, orderId: string) {
       address: [order.addressLine1, order.addressLine2, order.landmark, order.area, order.city, order.pincode]
         .filter((part): part is string => Boolean(part))
         .join(', '),
+      area: order.area,
+      recipientName: order.customerName,
+      recipientPhone: order.customerPhone,
+      addressLine: [order.addressLine1, order.addressLine2].filter((part): part is string => Boolean(part)).join(', '),
+      landmark: order.landmark,
+      city: order.city,
+      pincode: order.pincode,
+      discountPaise: order.discountPaise,
+      cancelledAt: order.cancelledAt?.toISOString() ?? null,
+      paymentCollectedAt: order.paymentCollectedAt?.toISOString() ?? null,
     },
     items: order.items.map((item) => ({
       name: item.productName,
@@ -85,13 +97,57 @@ async function orderSnapshot(tx: TransactionClient, orderId: string) {
 
 /** An order moved to `status`. `historyId` is the OrderStatusHistory row written for the move. */
 export function emitOrderStatusEvent(tx: TransactionClient, orderId: string, status: OrderStatus, historyId: string) {
-  const eventKey = ORDER_STATUS_EVENT[status];
+  return queueOrderHistoryEvent(tx, orderId, status, historyId, ORDER_STATUS_EVENT[status]);
+}
+
+/**
+ * A delivered order was reopened by a correction: it is out for delivery again. `historyId` is
+ * the OrderStatusHistory row the correction wrote, whose note the customer already sees.
+ */
+export function emitDeliveryReopened(tx: TransactionClient, orderId: string, historyId: string) {
+  return queueOrderHistoryEvent(tx, orderId, 'OUT_FOR_DELIVERY', historyId, EVENT_KEYS.ORDER_DELIVERY_REOPENED);
+}
+
+function queueOrderHistoryEvent(tx: TransactionClient, orderId: string, status: OrderStatus, historyId: string, eventKey: EventKey) {
   return safely(eventKey, async () => {
     const snapshot = await orderSnapshot(tx, orderId);
-    if (!snapshot) return;
+    if (!snapshot?.context.order) return;
+    // The note and who cancelled come from the same history the customer's order page shows.
+    const history = await tx.orderStatusHistory.findMany({
+      where: { orderId },
+      select: { id: true, status: true, adminUserId: true, note: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    });
+    const context: NotificationContext = {
+      ...snapshot.context,
+      order: {
+        ...snapshot.context.order,
+        statusNote: history.find((entry) => entry.id === historyId)?.note ?? null,
+        cancelledBy: status === 'CANCELLED' ? cancelledBy('CANCELLED', history) : null,
+      },
+    };
     await enqueueNotificationEvent(tx, {
       eventKey,
       dedupKey: `order-status:${historyId}`,
+      accountId: snapshot.accountId,
+      entityType: 'ORDER',
+      entityId: snapshot.orderId,
+      context,
+    });
+  });
+}
+
+/**
+ * Cash recorded as collected by mistake was set back to pending. `historyId` is the
+ * PaymentStatusHistory row of the correction. Its note is the shop's own and is not included.
+ */
+export function emitPaymentCollectionUndone(tx: TransactionClient, orderId: string, historyId: string) {
+  return safely(EVENT_KEYS.PAYMENT_COLLECTION_UNDONE, async () => {
+    const snapshot = await orderSnapshot(tx, orderId);
+    if (!snapshot) return;
+    await enqueueNotificationEvent(tx, {
+      eventKey: EVENT_KEYS.PAYMENT_COLLECTION_UNDONE,
+      dedupKey: `payment:${historyId}`,
       accountId: snapshot.accountId,
       entityType: 'ORDER',
       entityId: snapshot.orderId,
@@ -122,6 +178,11 @@ export type ReturnEventDetails = {
   /** The amount the customer should read: requested, approved or paid, depending on the step. */
   amountPaise: number | null;
   reference: string | null;
+  /** RETURN_ONLY, REFUND_ONLY or RETURN_REFUND. */
+  kind: string;
+  /** The planned pickup, for pickup events. */
+  pickupDate?: Date | null;
+  pickupSlot?: string | null;
 };
 
 /**
@@ -138,13 +199,26 @@ export function emitReturnEvents(
   return safely(keys.join('+'), async () => {
     const snapshot = await orderSnapshot(tx, orderId);
     if (!snapshot) return;
+    const goods = await tx.returnCaseItem.findMany({
+      where: { caseId: details.caseId },
+      select: { quantity: true, receivedQuantity: true, case: { select: { receivedAt: true } }, orderItem: { select: { productName: true } } },
+      take: MAX_CONTEXT_ITEMS,
+    });
     const context: NotificationContext = {
       ...snapshot.context,
       return: {
+        // Once inspected, what actually came back: a partial return lists only the units received.
+        items: goods
+          .map((item) => ({ name: item.orderItem.productName, quantity: item.case.receivedAt ? item.receivedQuantity : item.quantity }))
+          .filter((item) => item.quantity > 0)
+          .sort((a, b) => a.name.localeCompare(b.name)),
         id: details.caseId,
         status: details.status,
         refundAmountPaise: details.amountPaise,
         reference: details.reference,
+        kind: details.kind,
+        pickupDate: details.pickupDate ? details.pickupDate.toISOString() : null,
+        pickupSlot: details.pickupSlot ?? null,
       },
     };
     for (const eventKey of keys) {
@@ -177,14 +251,69 @@ export function emitAccountRegistered(
   );
 }
 
-/** An admin approved or rejected a customer's own review. */
+/** Google sign-in was added to an account (once: an account keeps the Google identity it linked). */
+export function emitGoogleLinked(
+  tx: TransactionClient,
+  account: { id: string; fullName: string | null; email: string; mobile: string | null }
+) {
+  return safely(EVENT_KEYS.ACCOUNT_GOOGLE_LINKED, () =>
+    enqueueNotificationEvent(tx, {
+      eventKey: EVENT_KEYS.ACCOUNT_GOOGLE_LINKED,
+      dedupKey: `google-linked:${account.id}`,
+      accountId: account.id,
+      entityType: 'ACCOUNT',
+      entityId: account.id,
+      context: { customer: { name: account.fullName, email: account.email, mobile: account.mobile } },
+    })
+  );
+}
+
+/**
+ * The customer changed their name or mobile. `changedAt` is the account's new updatedAt, so
+ * each change notifies once. The context holds the new details.
+ */
+export function emitAccountDetailsChanged(
+  tx: TransactionClient,
+  account: { id: string; fullName: string | null; email: string; mobile: string | null },
+  changedAt: Date
+) {
+  return safely(EVENT_KEYS.ACCOUNT_DETAILS_CHANGED, () =>
+    enqueueNotificationEvent(tx, {
+      eventKey: EVENT_KEYS.ACCOUNT_DETAILS_CHANGED,
+      dedupKey: `account-details:${account.id}:${changedAt.getTime()}`,
+      accountId: account.id,
+      entityType: 'ACCOUNT',
+      entityId: account.id,
+      context: { customer: { name: account.fullName, email: account.email, mobile: account.mobile } },
+    })
+  );
+}
+
+const REVIEW_EVENT = {
+  approve: EVENT_KEYS.REVIEW_APPROVED,
+  reject: EVENT_KEYS.REVIEW_REJECTED,
+  hide: EVENT_KEYS.REVIEW_HIDDEN,
+  restore: EVENT_KEYS.REVIEW_RESTORED,
+} as const;
+
+/** An admin approved, rejected, hid or restored a customer's own review. */
 export function emitReviewDecision(
   tx: TransactionClient,
-  review: { id: string; accountId: string | null; productId: string; productName: string; reviewerName: string },
-  decision: 'approve' | 'reject',
+  review: {
+    id: string;
+    accountId: string | null;
+    productId: string;
+    productName: string;
+    reviewerName: string;
+    rating: number;
+    title: string;
+    /** The shop's note to the reviewer, which the customer also sees on their review. */
+    note: string | null;
+  },
+  decision: keyof typeof REVIEW_EVENT,
   decidedAt: Date
 ) {
-  const eventKey = decision === 'approve' ? EVENT_KEYS.REVIEW_APPROVED : EVENT_KEYS.REVIEW_REJECTED;
+  const eventKey = REVIEW_EVENT[decision];
   return safely(eventKey, async () => {
     if (!review.accountId) return;
     const account = await tx.account.findUnique({
@@ -205,6 +334,7 @@ export function emitReviewDecision(
         },
         items: [{ name: review.productName, quantity: 1, unitPricePaise: null, packLabel: null }],
         productId: review.productId,
+        review: { rating: review.rating, title: review.title, note: review.note },
       },
     });
   });

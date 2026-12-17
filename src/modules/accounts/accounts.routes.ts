@@ -17,6 +17,7 @@ import { orderNumberParamsSchema } from '../orders/orders.schemas.js';
 import { cancelAccountOrder, getAccountOrder, listAccountOrders } from '../orders/orders.service.js';
 import { type AccountProfile, readBearerToken, hashToken, toProfile } from './account-session.js';
 import { accountAddressesRouter } from './account-addresses.routes.js';
+import { emitAccountDetailsChanged } from '../notifications/emitters.js';
 import { accountReviewsRouter } from '../reviews/reviews.routes.js';
 import { lockAccountEmail } from './account-lock.js';
 import { accountEmailSchema, accountMobileSchema, registrationBodySchema } from './accounts.schemas.js';
@@ -142,10 +143,16 @@ accountRouter.get('/me', async (_req, res) => {
 accountRouter.patch('/me', async (req, res) => {
   const { fullName, mobile } = profileBody.parse(req.body);
   const account = getAccount(res);
-  const updated = await prisma.account.update({ where: { id: account.id }, data: {
-    ...(fullName !== undefined ? { fullName } : {}),
-    ...(mobile !== undefined ? { mobile, ...(mobile !== account.mobile ? { mobileVerifiedAt: null } : {}) } : {}),
-  } });
+  const changed = (fullName !== undefined && fullName !== account.fullName) || (mobile !== undefined && mobile !== account.mobile);
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.account.update({ where: { id: account.id }, data: {
+      ...(fullName !== undefined ? { fullName } : {}),
+      ...(mobile !== undefined ? { mobile, ...(mobile !== account.mobile ? { mobileVerifiedAt: null } : {}) } : {}),
+    } });
+    // Only a real change notifies; saving the same details again does not.
+    if (changed) await emitAccountDetailsChanged(tx, row, row.updatedAt);
+    return row;
+  });
   sendSuccess(res, toProfile(updated));
 });
 

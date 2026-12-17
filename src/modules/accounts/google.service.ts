@@ -2,7 +2,7 @@ import { OAuth2Client } from 'google-auth-library';
 
 import { AppError } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
-import { emitAccountRegistered } from '../notifications/emitters.js';
+import { emitAccountRegistered, emitGoogleLinked } from '../notifications/emitters.js';
 import { googleConfig, readSettings } from '../settings/settings.service.js';
 import { lockAccountEmail } from './account-lock.js';
 import { createAccountSession, toProfile } from './account-session.js';
@@ -105,6 +105,7 @@ export async function linkGoogleAccount(accountId: string, idToken: string) {
         where: { id: account.id, googleSubject: null, isActive: true }, data: { googleSubject: identity.subject },
       });
       if (linked.count !== 1) throw linkRequired();
+      await emitGoogleLinked(tx, account);
     }
     return toProfile(await tx.account.findUniqueOrThrow({ where: { id: account.id } }));
   });

@@ -25,6 +25,8 @@ interface ReturnLike {
   status: 'REQUESTED' | 'APPROVED' | 'REJECTED' | 'COMPLETED';
   kind: 'RETURN_ONLY' | 'REFUND_ONLY' | 'RETURN_REFUND';
   approvedAmountPaise: number | null;
+  /** When the cash refund was handed back (at the door or at the shop); null while still owed. */
+  refundPaidAt: Date | null;
 }
 
 /** What the lists show about an order's return and refund cases. */
@@ -33,8 +35,8 @@ export function returnSummary(cases: ReturnLike[]) {
   const requested = count('REQUESTED');
   const approved = count('APPROVED');
   const completed = count('COMPLETED');
-  const refundedPaise = cases.filter((row) => row.status === 'COMPLETED').reduce((sum, row) => sum + (row.approvedAmountPaise ?? 0), 0);
-  const awaitingPayoutPaise = cases.filter((row) => row.status === 'APPROVED').reduce((sum, row) => sum + (row.approvedAmountPaise ?? 0), 0);
+  const refundedPaise = cases.filter((row) => row.refundPaidAt).reduce((sum, row) => sum + (row.approvedAmountPaise ?? 0), 0);
+  const awaitingPayoutPaise = cases.filter((row) => row.status === 'APPROVED' && !row.refundPaidAt).reduce((sum, row) => sum + (row.approvedAmountPaise ?? 0), 0);
   // The one state worth a badge: what still needs the shop, then what happened.
   const state = requested > 0 ? 'REQUESTED' : approved > 0 ? 'APPROVED' : completed > 0 ? 'COMPLETED' : cases.length > 0 ? 'REJECTED' : null;
   return { total: cases.length, requested, approved, completed, refundedPaise, awaitingPayoutPaise, state };

@@ -5,7 +5,7 @@ import { pageArgs, pageResult } from '../../../lib/pagination.js';
 import { prisma } from '../../../lib/prisma.js';
 import { readSettings } from '../../settings/settings.service.js';
 import { shopDateRange } from '../../../lib/time.js';
-import { emitOrderStatusEvent, emitPaymentCollected } from '../../notifications/emitters.js';
+import { emitDeliveryReopened, emitOrderStatusEvent, emitPaymentCollected, emitPaymentCollectionUndone } from '../../notifications/emitters.js';
 import type { AdminContext } from '../auth/session.js';
 import {
   addStatusHistory,
@@ -45,7 +45,7 @@ const listSelect = {
   deliveredAt: true,
   items: { select: { quantity: true } },
   statusHistory: { select: { status: true, createdAt: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
-  returnCases: { select: { status: true, kind: true, approvedAmountPaise: true } },
+  returnCases: { select: { status: true, kind: true, approvedAmountPaise: true, refundPaidAt: true } },
 } satisfies Prisma.OrderSelect;
 
 type ListedOrder = Prisma.OrderGetPayload<{ select: typeof listSelect }>;
@@ -80,7 +80,7 @@ const detailInclude = {
     orderBy: { createdAt: 'asc' },
     include: { adminUser: { select: { id: true, name: true } } },
   },
-  returnCases: { select: { status: true, kind: true, approvedAmountPaise: true } },
+  returnCases: { select: { status: true, kind: true, approvedAmountPaise: true, refundPaidAt: true } },
 } satisfies Prisma.OrderInclude;
 
 type DetailedOrder = Prisma.OrderGetPayload<{ include: typeof detailInclude }>;
@@ -417,7 +417,8 @@ export async function reopenDeliveredOrder(
     });
     const note = `Delivery correction by ${admin.name}: ${reason}`.slice(0, 500);
     await reverseSale(tx, id, items, note, admin.id);
-    await addStatusHistory(tx, id, 'OUT_FOR_DELIVERY', `Correction: ${reason}`.slice(0, 500), admin.id);
+    const history = await addStatusHistory(tx, id, 'OUT_FOR_DELIVERY', `Correction: ${reason}`.slice(0, 500), admin.id);
+    await emitDeliveryReopened(tx, id, history.id);
   });
 
   console.log(`[orders] ${admin.email} reopened a delivered order (${id})`);
@@ -453,7 +454,7 @@ export async function undoCashCollection(
         'This order has a return or refund case, so the collected cash cannot be undone.'
       );
     }
-    await tx.paymentStatusHistory.create({
+    const history = await tx.paymentStatusHistory.create({
       data: {
         orderId: id,
         fromStatus: 'COLLECTED',
@@ -462,6 +463,7 @@ export async function undoCashCollection(
         adminUserId: admin.id,
       },
     });
+    await emitPaymentCollectionUndone(tx, id, history.id);
   });
 
   console.log(`[orders] ${admin.email} undid a cash collection (${id})`);
