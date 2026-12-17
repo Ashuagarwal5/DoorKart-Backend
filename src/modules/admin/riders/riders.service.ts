@@ -4,6 +4,7 @@ import type { OrderStatus } from '../../../generated/prisma/client.js';
 import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { prisma, type TransactionClient } from '../../../lib/prisma.js';
 import type { AdminContext } from '../auth/session.js';
+import { cashInHand } from './rider-cash.service.js';
 
 /**
  * Riders are staff accounts with the RIDER role. Deliveries (orders) and pickups (return cases) are assigned to
@@ -183,6 +184,8 @@ export async function riderToday(riderId: string) {
     }),
   ]);
   return {
+    // The cash the rider holds right now, from every day so far.
+    cashInHandPaise: await cashInHand(prisma, riderId),
     deliveries: orders.map(({ grandTotalPaise, amountPaidPaise, ...order }) => ({
       ...order, totalPaise: grandTotalPaise, amountDuePaise: grandTotalPaise - amountPaidPaise,
     })),

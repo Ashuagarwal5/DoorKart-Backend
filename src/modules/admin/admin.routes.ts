@@ -5,7 +5,7 @@ import { adminCategoriesRouter } from './categories/admin-categories.routes.js';
 import { adminCustomersRouter } from './customers/admin-customers.module.js';
 import { adminDashboardRouter } from './dashboard/admin-dashboard.module.js';
 import { adminDeliveryAreasRouter } from './delivery-areas/admin-delivery-areas.module.js';
-import { createAdminAuthRouter, type LoginRateLimit } from './auth/admin-auth.routes.js';
+import { createAdminAuthRouter, type LoginLimiters, type LoginRateLimit } from './auth/admin-auth.routes.js';
 import { adminInsightsRouter } from './insights/admin-insights.module.js';
 import { adminOrdersRouter } from './orders/admin-orders.routes.js';
 import { adminProductsRouter } from './products/admin-products.routes.js';
@@ -26,11 +26,11 @@ import { adminCashRouter, adminRidersRouter, riderSelfRouter } from './riders/ri
  *   5. every route after the shop-staff line is for SUPER_ADMIN and ADMIN only (some narrow it further).
  * A new admin route added at the bottom is closed to riders without doing anything.
  */
-export function createAdminRouter(loginRateLimit: LoginRateLimit) {
+export function createAdminRouter(loginRateLimit: LoginRateLimit, loginLimiters?: LoginLimiters) {
   const router = Router();
 
   router.use(requireTrustedOrigin);
-  router.use('/auth', createAdminAuthRouter(loginRateLimit));
+  router.use('/auth', createAdminAuthRouter(loginRateLimit, loginLimiters));
 
   router.use(requireAdmin);
   router.use('/rider', requireRole('RIDER'), riderSelfRouter);

@@ -38,12 +38,16 @@ export const changePasswordBodySchema = z.strictObject({
 });
 
 /** Sign-in failures all look the same, whatever the reason, so they reveal nothing. */
-const invalidCredentials = () =>
+export const invalidCredentials = () =>
   new AppError(401, 'INVALID_CREDENTIALS', 'Incorrect email or password.');
 
-export function createAdminAuthRouter(loginRateLimit: LoginRateLimit) {
-  const router = Router();
+export type LoginLimiters = { address: RequestHandler; account: RequestHandler };
 
+/**
+ * The sign-in rate limits. Created once per app and shared by every door staff sign in through (the panel
+ * and the rider app), so a second door does not give an account a second set of guesses.
+ */
+export function createLoginLimiters(loginRateLimit: LoginRateLimit): LoginLimiters {
   const loginLimiterOptions = {
     windowMs: loginRateLimit.windowMs,
     standardHeaders: 'draft-7' as const,
@@ -65,23 +69,36 @@ export function createAdminAuthRouter(loginRateLimit: LoginRateLimit) {
   });
   // Bounds guessing spread across many emails from one address.
   const addressLimiter = rateLimit({ ...loginLimiterOptions, limit: loginRateLimit.limit * 10 });
+  return { address: addressLimiter, account: loginLimiter };
+}
 
-  router.post('/login', addressLimiter, loginLimiter, async (req, res) => {
+/**
+ * The staff account for this email and password, or the one "incorrect email or password" answer for a
+ * wrong password, an unknown email or an inactive account alike.
+ */
+export async function verifyStaffLogin(rawEmail: string, password: string) {
+  const email = normalizeEmail(rawEmail);
+  const admin = await prisma.adminUser.findUnique({ where: { email } });
+
+  if (!admin) {
+    // Spend the same time as a real check, so "no such account" is not detectable by speed.
+    await verifyAgainstDummy(password);
+    throw invalidCredentials();
+  }
+  const isCorrect = await verifyPassword(password, admin.passwordHash);
+  // Inactive accounts get exactly the same answer as a wrong password.
+  if (!isCorrect || !admin.isActive) {
+    throw invalidCredentials();
+  }
+  return admin;
+}
+
+export function createAdminAuthRouter(loginRateLimit: LoginRateLimit, limiters: LoginLimiters = createLoginLimiters(loginRateLimit)) {
+  const router = Router();
+
+  router.post('/login', limiters.address, limiters.account, async (req, res) => {
     const body = loginBodySchema.parse(req.body);
-    const email = normalizeEmail(body.email);
-
-    const admin = await prisma.adminUser.findUnique({ where: { email } });
-
-    if (!admin) {
-      // Spend the same time as a real check, so "no such account" is not detectable by speed.
-      await verifyAgainstDummy(body.password);
-      throw invalidCredentials();
-    }
-    const isCorrect = await verifyPassword(body.password, admin.passwordHash);
-    // Inactive accounts get exactly the same answer as a wrong password.
-    if (!isCorrect || !admin.isActive) {
-      throw invalidCredentials();
-    }
+    const admin = await verifyStaffLogin(body.email, body.password);
 
     const now = new Date();
     // A browser that signs in again replaces its old session instead of piling them up.

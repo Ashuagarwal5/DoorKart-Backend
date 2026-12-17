@@ -4,7 +4,7 @@ import type { OrderStatus, Prisma } from '../../../generated/prisma/client.js';
 import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { phoneSearchDigits } from '../../../lib/mobile.js';
 import { pageArgs, pageResult } from '../../../lib/pagination.js';
-import { prisma } from '../../../lib/prisma.js';
+import { prisma, type TransactionClient } from '../../../lib/prisma.js';
 import { readSettings } from '../../settings/settings.service.js';
 import { shopDateRange } from '../../../lib/time.js';
 import { emitDeliveryReopened, emitOrderStatusEvent } from '../../notifications/emitters.js';
@@ -48,7 +48,7 @@ const listSelect = {
   orderStatus: true,
   createdAt: true,
   deliveredAt: true,
-  rider: { select: { id: true, name: true } },
+  rider: { select: { id: true, name: true, isActive: true } },
   items: { select: { quantity: true } },
   statusHistory: { select: { status: true, createdAt: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
   returnCases: { select: { status: true, kind: true, approvedAmountPaise: true, refundPaidAt: true } },
@@ -328,14 +328,14 @@ function rejectStatusChange(to: OrderStatus, current: Rejection) {
     // Reaching here means the move was only blocked by cash already taken.
     return conflict(
       'INVALID_ORDER_TRANSITION',
-      'Cash has already been collected. Refund cases are available only after delivery; this order cannot be cancelled or marked delivery failed.',
+      'Cash has already been collected. Refund cases are available only after delivery; this order cannot be cancelled.',
       { from: current.orderStatus, to }
     );
   }
   if (canNormallyMove && current.amountPaidPaise > 0) {
     return conflict(
       'INVALID_ORDER_TRANSITION',
-      'Money was already received for this order. Refund the advance first, then cancel it or mark the delivery failed.',
+      'Money was already received for this order. Refund the advance first, then cancel it.',
       { from: current.orderStatus, to, paidPaise: current.amountPaidPaise }
     );
   }
@@ -358,38 +358,80 @@ export async function changeOrderStatus(
   note: string | null,
   admin: AdminContext
 ): Promise<AdminOrderDetail> {
-  await prisma.$transaction(async (tx) => {
-    const now = new Date();
+  await prisma.$transaction((tx) => changeOrderStatusInTx(tx, id, to, note, admin));
+  return getOrderDetail(id);
+}
 
-    await claimStatusChange(tx, {
-      orderId: id,
-      allowedFrom: statusesThatCanMoveTo(to),
-      to,
-      extras:
-        to === 'CANCELLED' ? { cancelledAt: now } : to === 'DELIVERED' ? { deliveredAt: now } : {},
-      // Delivered-order refund cases do not authorize cancellation/failure of collected orders.
-      requirePaymentPending: to === 'CANCELLED' || to === 'DELIVERY_FAILED',
-      reject: (current) => rejectStatusChange(to, current),
-    });
+/**
+ * A delivery cannot fail after money was taken on it: cash at the door means the customer had the goods. That
+ * money must be refunded or, if recorded by mistake, undone first. Money paid before the order last went out
+ * (an advance or a prepaid order) does not count, so a prepaid order can still fail and go out again. Locks
+ * the order first, which is also the lock every payment takes, so the two cannot interleave.
+ */
+async function refuseFailureAfterDoorPayment(tx: TransactionClient, orderId: string) {
+  await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+  const wentOut = await tx.orderStatusHistory.findFirst({
+    where: { orderId, status: 'OUT_FOR_DELIVERY' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    select: { createdAt: true },
+  });
+  if (!wentOut) return;
+  // Net of what was given back on this trip: once it is refunded, the delivery may fail.
+  const sinceOut = { orderId, happenedAt: { gte: wentOut.createdAt } };
+  const [received, refunded] = await Promise.all([
+    tx.orderPayment.aggregate({ where: { ...sinceOut, kind: 'RECEIVED', reversedBy: null }, _sum: { amountPaise: true } }),
+    tx.orderPayment.aggregate({ where: { ...sinceOut, kind: 'REFUNDED' }, _sum: { amountPaise: true } }),
+  ]);
+  const heldFromThisTrip = (received._sum.amountPaise ?? 0) - (refunded._sum.amountPaise ?? 0);
+  if (heldFromThisTrip > 0) {
+    throw conflict(
+      'INVALID_ORDER_TRANSITION',
+      'Money was taken on this delivery, so it cannot be marked failed. Refund it to the customer first or, if it was recorded by mistake, reverse it.',
+      { to: 'DELIVERY_FAILED', heldPaise: heldFromThisTrip }
+    );
+  }
+}
 
-    if (to === 'CANCELLED' || to === 'DELIVERED') {
-      // Read after the claim: from here this transaction owns the order's status.
-      const items = await tx.orderItem.findMany({
-        where: { orderId: id },
-        select: { productId: true, quantity: true, components: { select: { productId: true, unitsPerPack: true } } },
-      });
-      if (to === 'CANCELLED') {
-        await releaseReservations(tx, id, items, admin.id);
-      } else {
-        await recordSale(tx, id, items, admin.id);
-      }
-    }
+/** The status change itself, inside a caller's transaction (a rider's "delivered and paid" is one unit). */
+export async function changeOrderStatusInTx(
+  tx: TransactionClient,
+  id: string,
+  to: OrderStatus,
+  note: string | null,
+  admin: AdminContext
+): Promise<void> {
+  const now = new Date();
+  if (to === 'DELIVERY_FAILED') {
+    await refuseFailureAfterDoorPayment(tx, id);
+  }
 
-    const history = await addStatusHistory(tx, id, to, note, admin.id);
-    await emitOrderStatusEvent(tx, id, to, history.id);
+  await claimStatusChange(tx, {
+    orderId: id,
+    allowedFrom: statusesThatCanMoveTo(to),
+    to,
+    extras:
+      to === 'CANCELLED' ? { cancelledAt: now } : to === 'DELIVERED' ? { deliveredAt: now } : {},
+    // Cancelling closes the order, so any money taken must be refunded first. A failed delivery is
+    // checked above instead: money paid before the order went out (prepaid) does not stop it.
+    requirePaymentPending: to === 'CANCELLED',
+    reject: (current) => rejectStatusChange(to, current),
   });
 
-  return getOrderDetail(id);
+  if (to === 'CANCELLED' || to === 'DELIVERED') {
+    // Read after the claim: from here this transaction owns the order's status.
+    const items = await tx.orderItem.findMany({
+      where: { orderId: id },
+      select: { productId: true, quantity: true, components: { select: { productId: true, unitsPerPack: true } } },
+    });
+    if (to === 'CANCELLED') {
+      await releaseReservations(tx, id, items, admin.id);
+    } else {
+      await recordSale(tx, id, items, admin.id);
+    }
+  }
+
+  const history = await addStatusHistory(tx, id, to, note, admin.id);
+  await emitOrderStatusEvent(tx, id, to, history.id);
 }
 
 /**

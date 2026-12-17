@@ -5,7 +5,8 @@ import helmet from 'helmet';
 import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { requestLogger } from './middleware/request-logger.js';
-import { DEFAULT_LOGIN_RATE_LIMIT, type LoginRateLimit } from './modules/admin/auth/admin-auth.routes.js';
+import { createLoginLimiters, DEFAULT_LOGIN_RATE_LIMIT, type LoginRateLimit } from './modules/admin/auth/admin-auth.routes.js';
+import { createRiderAppRouter } from './modules/rider-app/rider-app.routes.js';
 import { createAdminRouter } from './modules/admin/admin.routes.js';
 import { accountRouter, authRouter } from './modules/accounts/accounts.routes.js';
 import { catalogRouter } from './modules/catalog/catalog.routes.js';
@@ -68,7 +69,11 @@ export function createApp(options: AppOptions = {}): Express {
   app.use(API_PREFIX, ordersRouter);
   app.use(`${API_PREFIX}/auth`, authRouter);
   app.use(`${API_PREFIX}/account`, accountRouter);
-  app.use(`${API_PREFIX}/admin`, createAdminRouter(options.loginRateLimit ?? DEFAULT_LOGIN_RATE_LIMIT));
+  // One set of sign-in limits for every door staff sign in through.
+  const loginRateLimit = options.loginRateLimit ?? DEFAULT_LOGIN_RATE_LIMIT;
+  const loginLimiters = createLoginLimiters(loginRateLimit);
+  app.use(`${API_PREFIX}/admin`, createAdminRouter(loginRateLimit, loginLimiters));
+  app.use(`${API_PREFIX}/rider`, createRiderAppRouter(loginLimiters));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

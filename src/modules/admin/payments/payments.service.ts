@@ -20,7 +20,9 @@ import { activeRider } from '../riders/riders.service.js';
 /** Order states in which no more money can be taken: the order will not be delivered. */
 const CLOSED_STATUSES = ['CANCELLED', 'DELIVERY_FAILED'] as const;
 /** Advance refunds happen before delivery; after delivery money goes back through a return case. */
-const BEFORE_DELIVERY = ['PLACED', 'CONFIRMED', 'PACKED', 'OUT_FOR_DELIVERY'] as const;
+// Not delivered: on the way, or back at the shop after a failed delivery (a prepaid order can fail, and its
+// advance must be refundable before it is cancelled).
+const BEFORE_DELIVERY = ['PLACED', 'CONFIRMED', 'PACKED', 'OUT_FOR_DELIVERY', 'DELIVERY_FAILED'] as const;
 
 const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 

@@ -138,7 +138,8 @@ export async function createReturn(input: CreateReturnInput, admin: AdminContext
  * (goodsStage) and the cash refund (refundPaidAt). The case completes by itself once every track that
  * applies is finished.
  */
-export async function actOnReturn(id: string, input: ReturnActionInput, admin: AdminContext) {
+/** `onlyForRiderId`: the rider app's door, which may only act on that rider's own pickups. */
+export async function actOnReturn(id: string, input: ReturnActionInput, admin: AdminContext, options: { onlyForRiderId?: string } = {}) {
   const normalized = input.action === 'RECEIVE' ? { ...input, items: [...input.items].sort((a,b) => a.itemId.localeCompare(b.itemId)) } : input;
   const hash = fingerprint(normalized);
   try {
@@ -148,6 +149,8 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
       // All case mutations serialize on the order, then touch case/items/products in that order.
       const order = await lockOrder(tx, ref.orderId);
       const row = await tx.returnCase.findUniqueOrThrow({ where: { id }, include });
+      // Checked under the order lock, so a pickup moved to another rider meanwhile is refused.
+      if (options.onlyForRiderId && row.pickupRiderId !== options.onlyForRiderId) throw notFound('RETURN_NOT_FOUND', 'This pickup is not on your list.');
       const prior = await tx.returnCaseEvent.findUnique({ where: { caseId_requestId: { caseId: id, requestId: input.requestId } } });
       if (prior) {
         if (prior.requestFingerprint !== hash) throw conflict('IDEMPOTENCY_CONFLICT', 'This action key was used for different details.');

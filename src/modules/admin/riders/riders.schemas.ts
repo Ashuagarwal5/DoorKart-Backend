@@ -32,6 +32,22 @@ export const correctionBody = z.strictObject({
   reason: z.string().trim().min(5, 'Give a reason of at least 5 characters.').max(300),
 });
 
+// What a rider sends from My day or the rider app.
+const riderReason = z.string().trim().min(5, 'Give a reason of at least 5 characters.').max(300);
+export const riderDeliveredBody = z.strictObject({
+  requestId: z.uuid(),
+  /** Cash taken at the door, in paise; 0 when nothing was taken. Required, so it is never left out by accident. */
+  cashCollectedPaise: z.number().int().min(0).max(2_147_483_647),
+});
+export const riderFailedBody = z.strictObject({ reason: riderReason });
+export const riderPickedUpBody = z.strictObject({
+  requestId: z.uuid(),
+  /** The receipt number of the cash handed back, when the refund is paid at the door. */
+  receiptNumber: z.string().trim().min(3).max(100).optional(),
+  note: z.string().trim().min(3).max(300).optional(),
+});
+export const riderMissedBody = z.strictObject({ requestId: z.uuid(), reason: riderReason });
+
 export const bulkAssignBody = z.strictObject({
   requestId: z.uuid(),
   orderIds: z.array(id).min(1).max(100),

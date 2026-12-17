@@ -1,0 +1,72 @@
+import { type RequestHandler, Router } from 'express';
+
+import { forbidden, unauthenticated } from '../../lib/errors.js';
+import { sendSuccess } from '../../lib/http.js';
+import { prisma } from '../../lib/prisma.js';
+import { getAdmin } from '../../middleware/admin-auth.js';
+import { type LoginLimiters, invalidCredentials, loginBodySchema, verifyStaffLogin } from '../admin/auth/admin-auth.routes.js';
+import { createSession, findActiveSession, revokeSession } from '../admin/auth/session.js';
+import { riderSelfRouter } from '../admin/riders/riders.routes.js';
+
+/**
+ * The rider app's API, at /api/v1/rider. Same accounts, sessions and handlers as the panel's My day, but signed in
+ * with a bearer token instead of a cookie:
+ *   POST /auth/login   { email, password } -> { token, expiresAt, rider }   (rider accounts only)
+ *   POST /auth/logout  ends this token's session
+ *   GET  /auth/me
+ *   everything in riderSelfRouter: /today, /cash, /ledger, /orders/:id/..., /pickups/:id/...
+ *
+ * The token is stored only as a hash (like the panel's cookie), checked on every request, and ends at once when the
+ * rider is deactivated. Cookies are never read here, so a web page cannot act through a signed-in browser.
+ */
+
+const TOKEN = /^Bearer\s+([A-Za-z0-9_-]{20,200})$/;
+
+function bearerToken(header: string | undefined) {
+  return header ? TOKEN.exec(header.trim())?.[1] : undefined;
+}
+
+/** A valid rider session from the Authorization header: 401 without one, 403 for a shop account's token. */
+const requireRiderToken: RequestHandler = async (req, res, next) => {
+  const token = bearerToken(req.get('authorization'));
+  const admin = token ? await findActiveSession(token, new Date()) : null;
+  if (!admin) throw unauthenticated();
+  if (admin.role !== 'RIDER') throw forbidden('This sign-in is for rider accounts.');
+  res.locals['admin'] = admin;
+  res.locals['riderToken'] = token;
+  next();
+};
+
+export function createRiderAppRouter(limiters: LoginLimiters) {
+  const router = Router();
+  router.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+
+  router.post('/auth/login', limiters.address, limiters.account, async (req, res) => {
+    const body = loginBodySchema.parse(req.body);
+    const account = await verifyStaffLogin(body.email, body.password);
+    // A shop account gets the same answer as a wrong password: this door only opens for riders.
+    if (account.role !== 'RIDER') throw invalidCredentials();
+
+    const now = new Date();
+    await prisma.adminSession.deleteMany({ where: { expiresAt: { lte: now } } });
+    await prisma.adminUser.update({ where: { id: account.id }, data: { lastLoginAt: now } });
+    const { token, expiresAt } = await createSession(account.id, now);
+    sendSuccess(res, { token, expiresAt, rider: { id: account.id, name: account.name, email: account.email } });
+  });
+
+  router.use(requireRiderToken);
+  router.post('/auth/logout', async (_req, res) => {
+    await revokeSession(res.locals['riderToken'] as string);
+    sendSuccess(res, { loggedOut: true });
+  });
+  router.get('/auth/me', (_req, res) => {
+    const { id, name, email } = getAdmin(res);
+    sendSuccess(res, { rider: { id, name, email } });
+  });
+  router.use(riderSelfRouter);
+
+  return router;
+}
