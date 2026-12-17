@@ -371,7 +371,7 @@ describe('cash on delivery payment', () => {
     const order = await placeAndSendOut();
     await payment(order.id, 'COLLECTED');
 
-    const failed = await status(order.id, 'DELIVERY_FAILED');
+    const failed = await status(order.id, 'DELIVERY_FAILED', 'Customer refused the parcel');
 
     expect(failed.status).toBe(409);
     expect(failed.body.error.message).toMatch(/refund/i);

@@ -8,11 +8,12 @@ import type { AdminContext } from '../auth/session.js';
 import { emitReturnEvents } from '../../notifications/emitters.js';
 import { EVENT_KEYS, type EventKey } from '../../notifications/events.js';
 import { netCashBetween } from '../payments/payments.service.js';
+import { assignPickupInTx } from '../riders/riders.service.js';
 import type { CreateReturnInput, PickupsQuery, ReturnActionInput, ReturnListQuery } from './returns.schemas.js';
 
 // The delivery address snapshot is included so a pickup can be planned from the case alone.
 const orderSelect = { id: true, orderNumber: true, customerId: true, customerName: true, customerPhone: true, grandTotalPaise: true, orderStatus: true, paymentStatus: true, paymentMethod: true, deliveredAt: true, paymentCollectedAt: true, amountPaidPaise: true, addressLine1: true, addressLine2: true, area: true, landmark: true, city: true, pincode: true } satisfies Prisma.OrderSelect;
-const include = { order: { select: orderSelect }, items: { include: { components: true, orderItem: { select: { productId: true, productName: true, sku: true, packLabel: true, quantity: true, unitPricePaise: true } } }, orderBy: { id: 'asc' } }, events: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } } satisfies Prisma.ReturnCaseInclude;
+const include = { order: { select: orderSelect }, pickupRider: { select: { id: true, name: true } }, items: { include: { components: true, orderItem: { select: { productId: true, productName: true, sku: true, packLabel: true, quantity: true, unitPricePaise: true } } }, orderBy: { id: 'asc' } }, events: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } } satisfies Prisma.ReturnCaseInclude;
 type Case = Prisma.ReturnCaseGetPayload<{ include: typeof include }>;
 type OrderRow = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;
 const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -31,7 +32,8 @@ function dto(row: Case) {
     goodsStage: row.goodsStage, refundTiming: row.refundTiming,
     pickupScheduledFor: row.pickupScheduledFor, pickupSlot: row.pickupSlot, pickupAssigneeName: row.pickupAssigneeName,
     pickupAttempts: row.pickupAttempts, pickedUpAt: row.pickedUpAt, pickedUpByName: row.pickedUpByName,
-    refundPaidAt: row.refundPaidAt, refundPaidByName: row.refundPaidByName,
+    refundPaidAt: row.refundPaidAt, refundPaidByName: row.refundPaidByName, refundMethod: row.refundMethod,
+    pickupRider: row.pickupRider,
     order: row.order, items: row.items,
     events: row.events.map(event => ({ id: event.id, caseId: event.caseId, action: event.action,
       adminId: event.adminId, adminName: event.adminName, performedByName: event.performedByName, performedAt: event.performedAt,
@@ -176,8 +178,14 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
           requireGoodsWithCustomer(row);
           if (input.pickupDate < shopDayKey(now)) throw unprocessable('RETURN_INVALID_TIME', 'Pick a pickup day from today onwards.');
           const pickupScheduledFor = shopDateRange(input.pickupDate, undefined).start!;
-          await tx.returnCase.update({ where: { id }, data: { goodsStage: 'PICKUP_SCHEDULED', pickupScheduledFor, pickupSlot: input.pickupSlot ?? null, pickupAssigneeName: input.assigneeName ?? null } });
-          details = { pickupDate: input.pickupDate, pickupSlot: input.pickupSlot ?? null, assigneeName: input.assigneeName ?? null, rescheduled: row.goodsStage === 'PICKUP_SCHEDULED' };
+          // A rider account takes the pickup (with history; the step's note is the reason if it moves from
+          // another rider). Otherwise a free-text name is kept, as before riders existed.
+          // riderId null takes it off its rider (someone else, or nobody yet, goes instead).
+          if (input.riderId !== undefined) await assignPickupInTx(tx, id, { requestId: input.requestId, riderId: input.riderId, reason: input.note }, admin);
+          const rider = input.riderId ? await tx.adminUser.findUniqueOrThrow({ where: { id: input.riderId }, select: { name: true } }) : null;
+          const assigneeName = rider?.name ?? input.assigneeName ?? null;
+          await tx.returnCase.update({ where: { id }, data: { goodsStage: 'PICKUP_SCHEDULED', pickupScheduledFor, pickupSlot: input.pickupSlot ?? null, pickupAssigneeName: assigneeName } });
+          details = { pickupDate: input.pickupDate, pickupSlot: input.pickupSlot ?? null, assigneeName, riderId: input.riderId ?? null, rescheduled: row.goodsStage === 'PICKUP_SCHEDULED' };
           keys = [EVENT_KEYS.RETURN_PICKUP_SCHEDULED]; break;
         }
         case 'PICKUP_FAILED': {

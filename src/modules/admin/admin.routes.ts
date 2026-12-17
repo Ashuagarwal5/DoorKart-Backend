@@ -1,6 +1,6 @@
 import { Router } from 'express';
 
-import { requireAdmin, requireTrustedOrigin } from '../../middleware/admin-auth.js';
+import { requireAdmin, requireRole, requireTrustedOrigin } from '../../middleware/admin-auth.js';
 import { adminCategoriesRouter } from './categories/admin-categories.routes.js';
 import { adminCustomersRouter } from './customers/admin-customers.module.js';
 import { adminDashboardRouter } from './dashboard/admin-dashboard.module.js';
@@ -15,13 +15,16 @@ import { adminUploadsRouter } from './uploads/admin-uploads.routes.js';
 import { adminReviewsRouter } from '../reviews/reviews.routes.js';
 import { adminReturnsRouter } from './returns/returns.routes.js';
 import { adminNotificationsRouter } from './notifications/admin-notifications.routes.js';
+import { adminRidersRouter, riderSelfRouter } from './riders/riders.routes.js';
 
 /**
  * Everything under /api/v1/admin. The order of the lines is the security model:
  *   1. a browser request that changes something must come from an allowed origin;
  *   2. /auth is reachable without signing in (login has to be);
- *   3. every route after the `requireAdmin` line needs a valid admin session.
- * A new admin route added below that line is protected without doing anything.
+ *   3. every route after the `requireAdmin` line needs a valid staff session;
+ *   4. /rider is for RIDER accounts only, and only about themselves;
+ *   5. every route after the shop-staff line is for SUPER_ADMIN and ADMIN only (some narrow it further).
+ * A new admin route added at the bottom is closed to riders without doing anything.
  */
 export function createAdminRouter(loginRateLimit: LoginRateLimit) {
   const router = Router();
@@ -30,6 +33,11 @@ export function createAdminRouter(loginRateLimit: LoginRateLimit) {
   router.use('/auth', createAdminAuthRouter(loginRateLimit));
 
   router.use(requireAdmin);
+  router.use('/rider', requireRole('RIDER'), riderSelfRouter);
+
+  // Shop staff only. A rider who calls anything below gets 403.
+  router.use(requireRole('SUPER_ADMIN', 'ADMIN'));
+  router.use('/riders', adminRidersRouter);
   router.use('/dashboard', adminDashboardRouter);
   router.use('/insights', adminInsightsRouter);
   router.use('/orders', adminOrdersRouter);

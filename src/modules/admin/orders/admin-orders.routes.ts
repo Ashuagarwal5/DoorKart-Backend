@@ -20,6 +20,8 @@ import {
 } from './admin-orders.service.js';
 import { paymentParams, receivePaymentBody, refundAdvanceBody, reversePaymentBody } from '../payments/payments.schemas.js';
 import { receivePayment, refundAdvance, reversePayment } from '../payments/payments.service.js';
+import { assignBody, bulkAssignBody } from '../riders/riders.schemas.js';
+import { assignOrders } from '../riders/riders.service.js';
 
 export const adminOrdersRouter = Router();
 
@@ -29,6 +31,12 @@ adminOrdersRouter.get('/', async (req, res) => {
 
 adminOrdersRouter.get('/locations', async (_req, res) => {
   sendSuccess(res, await listOrderLocations());
+});
+
+/** Gives several orders to one rider (or takes them back), all or nothing. */
+adminOrdersRouter.post('/assign-rider', async (req, res) => {
+  const body = bulkAssignBody.parse(req.body);
+  sendSuccess(res, await assignOrders(body.orderIds, body, getAdmin(res)));
 });
 
 adminOrdersRouter.get('/:id', async (req, res) => {
@@ -46,6 +54,13 @@ adminOrdersRouter.patch('/:id/payment', async (req, res) => {
   const { id } = idParamsSchema.parse(req.params);
   const body = recordPaymentBodySchema.parse(req.body);
   sendSuccess(res, await recordPayment(id, body.paymentStatus, body.note, getAdmin(res)));
+});
+
+/** Gives the order to a rider, moves it to another (with a reason), or takes it back (riderId null). */
+adminOrdersRouter.post('/:id/rider', async (req, res) => {
+  const { id } = idParamsSchema.parse(req.params);
+  await assignOrders([id], assignBody.parse(req.body), getAdmin(res));
+  sendSuccess(res, await getOrderDetail(id));
 });
 
 /** Money received: an advance, part of the total, or the rest, by any method. Safe to retry with the same requestId. */

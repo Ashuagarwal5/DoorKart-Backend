@@ -35,6 +35,8 @@ enum PaymentStatus {
 enum AdminRole {
   SUPER_ADMIN
   ADMIN
+  // Delivery staff: only their own assigned deliveries and pickups, never the rest of the admin panel.
+  RIDER
 }
 
 enum InventoryTransactionType {
@@ -234,6 +236,9 @@ model Order {
   // Money received for the order so far, net of advance refunds and reversals: the sum of its
   // OrderPayment rows, kept in the same transaction. Below the total = partly paid (still PENDING).
   amountPaidPaise    Int       @default(0)
+  // The rider who delivers it (a RIDER staff account); every change is kept in RiderAssignment.
+  riderId            String?
+  riderAssignedAt    DateTime?
 
   customer              Customer               @relation(fields: [customerId], references: [id], onDelete: Restrict)
   account               Account?               @relation(fields: [accountId], references: [id], onDelete: SetNull)
@@ -242,10 +247,13 @@ model Order {
   statusHistory         OrderStatusHistory[]
   paymentHistory        PaymentStatusHistory[]
   payments              OrderPayment[]
+  rider                 AdminUser?             @relation("OrderRider", fields: [riderId], references: [id], onDelete: Restrict)
+  riderAssignments      RiderAssignment[]
   returnCases           ReturnCase[]
   inventoryTransactions InventoryTransaction[]
 
   @@index([customerId])
+  @@index([riderId, orderStatus])
   @@index([accountId, createdAt, id])
   @@index([orderStatus, createdAt])
   @@index([createdAt])
@@ -383,8 +391,12 @@ model ReturnCase {
   refundPaidByName     String?
   // How the refund was handed back. Only cash refunds count in cash reports.
   refundMethod         PaymentEntryMethod @default(CASH)
+  // The rider who collects the goods (pickupAssigneeName keeps the name as written at the time).
+  pickupRiderId        String?
   updatedAt            DateTime @updatedAt
   order                Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  pickupRider          AdminUser? @relation("PickupRider", fields: [pickupRiderId], references: [id], onDelete: Restrict)
+  riderAssignments     RiderAssignment[]
   items                ReturnCaseItem[]
   events               ReturnCaseEvent[]
   @@index([orderId, createdAt, id])
@@ -392,6 +404,7 @@ model ReturnCase {
   @@index([completedAt])
   @@index([refundPaidAt])
   @@index([goodsStage, pickupScheduledFor])
+  @@index([pickupRiderId])
 }
 
 model ReturnCaseItem {
@@ -504,6 +517,37 @@ model AdminUser {
   orderStatusHistory    OrderStatusHistory[]
   paymentStatusHistory  PaymentStatusHistory[]
   inventoryTransactions InventoryTransaction[]
+  deliveries            Order[]                @relation("OrderRider")
+  pickups               ReturnCase[]           @relation("PickupRider")
+  assignmentsFrom       RiderAssignment[]      @relation("AssignmentFrom")
+  assignmentsTo         RiderAssignment[]      @relation("AssignmentTo")
+}
+
+// Every time a delivery or pickup is given to, moved between, or taken from a rider. Rows are permanent
+// (a trigger refuses UPDATE and DELETE), so the full history of who was responsible stays readable.
+model RiderAssignment {
+  id                 String      @id @default(cuid())
+  // Exactly one of the two: a delivery (order) or a pickup (return case).
+  orderId            String?
+  returnCaseId       String?
+  fromRiderId        String?
+  toRiderId          String?
+  // Required whenever a rider loses a task (reassigned or unassigned).
+  reason             String?
+  assignedByAdminId  String?
+  assignedByName     String
+  requestId          String      @unique
+  requestFingerprint String
+  createdAt          DateTime    @default(now())
+  order              Order?      @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  returnCase         ReturnCase? @relation(fields: [returnCaseId], references: [id], onDelete: Restrict)
+  fromRider          AdminUser?  @relation("AssignmentFrom", fields: [fromRiderId], references: [id], onDelete: Restrict)
+  toRider            AdminUser?  @relation("AssignmentTo", fields: [toRiderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt, id])
+  @@index([returnCaseId, createdAt, id])
+  @@index([toRiderId, createdAt])
+  @@index([fromRiderId, createdAt])
 }
 
 // A signed-in admin browser. The cookie holds a random token; only its SHA-256 is stored

@@ -129,7 +129,7 @@ export const TEST_PASSWORD = 'test-only-password-1';
 export const TEST_ADMIN_EMAIL = 'admin@example.test';
 
 export async function createTestAdmin(
-  overrides: { email?: string; name?: string; isActive?: boolean; role?: 'ADMIN' | 'SUPER_ADMIN' } = {}
+  overrides: { email?: string; name?: string; isActive?: boolean; role?: 'ADMIN' | 'SUPER_ADMIN' | 'RIDER' } = {}
 ) {
   return prisma.adminUser.create({
     data: {
@@ -196,7 +196,9 @@ export async function placeTestOrder(
 /** Moves an order through admin statuses in order, failing the test if any step is refused. */
 export async function advance(agent: AdminAgent, orderId: string, statuses: string[]) {
   for (const status of statuses) {
-    const response = await agent.patch(`/api/v1/admin/orders/${orderId}/status`).send({ status });
+    // A failed delivery must say why.
+    const body = status === 'DELIVERY_FAILED' ? { status, note: 'Customer not at home' } : { status };
+    const response = await agent.patch(`/api/v1/admin/orders/${orderId}/status`).send(body);
     expect(response.status, `moving to ${status}`).toBe(200);
   }
 }

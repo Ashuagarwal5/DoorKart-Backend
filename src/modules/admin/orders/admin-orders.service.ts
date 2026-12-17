@@ -9,6 +9,7 @@ import { readSettings } from '../../settings/settings.service.js';
 import { shopDateRange } from '../../../lib/time.js';
 import { emitDeliveryReopened, emitOrderStatusEvent } from '../../notifications/emitters.js';
 import { paymentEntries, receivePaymentInTx, reverseAllPaymentsInTx } from '../payments/payments.service.js';
+import { ASSIGNABLE_ORDER_STATUSES, assignmentHistory } from '../riders/riders.service.js';
 import type { AdminContext } from '../auth/session.js';
 import {
   addStatusHistory,
@@ -47,6 +48,7 @@ const listSelect = {
   orderStatus: true,
   createdAt: true,
   deliveredAt: true,
+  rider: { select: { id: true, name: true } },
   items: { select: { quantity: true } },
   statusHistory: { select: { status: true, createdAt: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
   returnCases: { select: { status: true, kind: true, approvedAmountPaise: true, refundPaidAt: true } },
@@ -86,6 +88,7 @@ const detailInclude = {
     include: { adminUser: { select: { id: true, name: true } } },
   },
   returnCases: { select: { status: true, kind: true, approvedAmountPaise: true, refundPaidAt: true } },
+  rider: { select: { id: true, name: true, isActive: true } },
 } satisfies Prisma.OrderInclude;
 
 type DetailedOrder = Prisma.OrderGetPayload<{ include: typeof detailInclude }>;
@@ -126,6 +129,10 @@ function toDetail(order: DetailedOrder) {
     amountPaidPaise: order.amountPaidPaise,
     amountDuePaise: order.grandTotalPaise - order.amountPaidPaise,
     orderStatus: order.orderStatus,
+    rider: order.rider,
+    riderAssignedAt: order.riderAssignedAt,
+    // Whether a rider can still be given, moved or taken off.
+    canChangeRider: ASSIGNABLE_ORDER_STATUSES.includes(order.orderStatus),
     // What the admin panel may offer next, straight from the server's rules.
     allowedNextStatuses: ORDER_TRANSITIONS[order.orderStatus],
     canCollectPayment:
@@ -185,6 +192,7 @@ function buildListWhere(query: ListOrdersQuery): Prisma.OrderWhereInput {
     ...(query.area ? { area: { equals: query.area, mode: 'insensitive' } } : {}),
     ...(query.city ? { city: { equals: query.city, mode: 'insensitive' } } : {}),
     ...(query.pincode ? { pincode: query.pincode } : {}),
+    ...(query.riderId ? { riderId: query.riderId === 'none' ? null : query.riderId } : {}),
     ...(query.paymentStatus ? { paymentStatus: query.paymentStatus } : {}),
     ...(start || end ? { createdAt: { ...(start ? { gte: start } : {}), ...(end ? { lt: end } : {}) } } : {}),
     ...(query.search
@@ -292,6 +300,7 @@ export async function getOrderDetail(
   shop: Record<'address' | 'phone' | 'email', string | null>;
   customer: Awaited<ReturnType<typeof customerInsight>>;
   payments: Awaited<ReturnType<typeof paymentEntries>>;
+  riderHistory: Awaited<ReturnType<typeof assignmentHistory>>;
 }> {
   const order = await prisma.order.findUnique({ where: { id }, include: detailInclude });
   if (!order) {
@@ -305,7 +314,7 @@ export async function getOrderDetail(
     phone: settings.text('shop.phone') || null,
     email: settings.text('shop.email') || null,
   };
-  return { ...toDetail(order), shop, customer: await customerInsight(order.customerId, order.id), payments: await paymentEntries(order.id) };
+  return { ...toDetail(order), shop, customer: await customerInsight(order.customerId, order.id), payments: await paymentEntries(order.id), riderHistory: await assignmentHistory({ orderId: order.id }) };
 }
 
 type Rejection = { orderStatus: OrderStatus; paymentStatus: string; amountPaidPaise: number } | null;

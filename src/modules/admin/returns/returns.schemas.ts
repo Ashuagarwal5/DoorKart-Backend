@@ -23,7 +23,7 @@ const doneBy = {
 export const returnActionBody = z.discriminatedUnion('action', [
   z.strictObject({ ...common, action: z.literal('APPROVE'), approvedAmountPaise: money, refundTiming: z.enum(['AT_PICKUP', 'AFTER_INSPECTION']).default('AFTER_INSPECTION') }),
   z.strictObject({ ...common, action: z.literal('REJECT') }),
-  z.strictObject({ ...common, action: z.literal('SCHEDULE_PICKUP'), pickupDate: shopDay, pickupSlot: z.string().trim().min(2).max(40).optional(), assigneeName: z.string().trim().min(2).max(80).optional() }),
+  z.strictObject({ ...common, action: z.literal('SCHEDULE_PICKUP'), pickupDate: shopDay, pickupSlot: z.string().trim().min(2).max(40).optional(), assigneeName: z.string().trim().min(2).max(80).optional(), riderId: id.nullable().optional() }),
   z.strictObject({ ...common, ...doneBy, action: z.literal('PICKUP_FAILED') }),
   z.strictObject({ ...common, ...doneBy, action: z.literal('PICK_UP'), payoutReference: receipt.optional() }),
   z.strictObject({ ...common, action: z.literal('RECEIVE'), approvedAmountPaise: money.optional(), items: z.array(z.strictObject({ itemId: id, receivedQuantity: z.number().int().min(0).max(10000), sellableQuantity: z.number().int().min(0).max(10000), conditionNote: note, components: z.array(z.strictObject({ componentId: id, sellableQuantity: z.number().int().min(0).max(2147483647), conditionNote: note })).min(1).max(30).optional() })).min(1).max(100) }),
