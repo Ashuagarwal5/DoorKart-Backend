@@ -42,6 +42,21 @@ import {
   updateProductBodySchema,
 } from '../modules/admin/products/admin-products.schemas.js';
 import { createOrderBodySchema, TRACKING_TOKEN_HEADER } from '../modules/orders/orders.schemas.js';
+import { receivePaymentBody, refundAdvanceBody, reversePaymentBody } from '../modules/admin/payments/payments.schemas.js';
+import { createReturnBody, pickupsQuery, reconciliationQuery, returnActionBody, returnListQuery } from '../modules/admin/returns/returns.schemas.js';
+import {
+  assignBody,
+  bulkAssignBody,
+  correctionBody,
+  dayQuery,
+  handoverBody,
+  ledgerQuery,
+  periodQuery,
+  riderDeliveredBody,
+  riderFailedBody,
+  riderMissedBody,
+  riderPickedUpBody,
+} from '../modules/admin/riders/riders.schemas.js';
 import { paginationQuery } from '../lib/pagination.js';
 
 type Json = Record<string, unknown>;
@@ -123,7 +138,7 @@ type Operation = {
   tag: string;
   summary: string;
   description?: string;
-  security?: 'account' | 'admin' | 'tracking' | 'none';
+  security?: 'account' | 'admin' | 'tracking' | 'rider' | 'none';
   parameters?: Json[];
   body?: ReturnType<typeof jsonBody>;
   /** Status of the success response. Defaults to 200. */
@@ -141,6 +156,7 @@ function operation(o: Operation): Json {
     o.security === 'account' ? [{ accountBearer: [] }]
     : o.security === 'admin' ? [{ adminCookie: [] }]
     : o.security === 'tracking' ? [{ trackingToken: [] }]
+    : o.security === 'rider' ? [{ riderBearer: [] }]
     : [];
 
   const responses: Record<string, Json> = {
@@ -177,6 +193,26 @@ function operation(o: Operation): Json {
     ...(o.body ? { requestBody: o.body } : {}),
     security,
     responses,
+  };
+}
+
+/** An Excel download (admin cookie): the file itself on success, the usual JSON error otherwise. */
+function download(o: { tag: string; summary: string; parameters: Json[]; filename: string; sheets: string }): Json {
+  return {
+    tags: [o.tag],
+    summary: o.summary,
+    description: `Answers with an .xlsx file (\`Content-Disposition: attachment; filename="${o.filename}"\`). Sheets: ${o.sheets}. Built from the same figures as the JSON report.`,
+    parameters: o.parameters,
+    security: [{ adminCookie: [] }],
+    responses: {
+      '200': {
+        description: 'The Excel file',
+        content: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': { schema: { type: 'string', format: 'binary' } } },
+      },
+      '400': { $ref: '#/components/responses/ValidationError' },
+      '401': { $ref: '#/components/responses/Unauthenticated' },
+      '403': { $ref: '#/components/responses/Forbidden' },
+    },
   };
 }
 
@@ -511,6 +547,56 @@ const schemas: Record<string, Json> = {
       canCollectPayment: { type: 'boolean' },
     },
   },
+  ReturnCase: {
+    type: 'object',
+    description: 'A return or refund case. The full case also carries its items, the order and every action (`events`).',
+    additionalProperties: true,
+    properties: {
+      id: { type: 'string' }, orderId: { type: 'string' },
+      kind: { type: 'string', enum: ['RETURN_ONLY', 'REFUND_ONLY', 'RETURN_REFUND'] },
+      status: { type: 'string', enum: ['REQUESTED', 'APPROVED', 'REJECTED', 'COMPLETED'] },
+      goodsStage: { type: 'string', enum: ['NOT_NEEDED', 'WAITING', 'PICKUP_SCHEDULED', 'PICKED_UP', 'RECEIVED', 'WITH_CUSTOMER'] },
+      refundTiming: { type: 'string', enum: ['AT_PICKUP', 'AFTER_INSPECTION'] },
+      requestedAmountPaise: { type: 'integer' }, approvedAmountPaise: { type: ['integer', 'null'] },
+      refundMethod: { type: 'string', enum: ['CASH', 'UPI', 'BANK_TRANSFER', 'CARD', 'OTHER'] },
+      pickupRider: { type: ['object', 'null'], properties: { id: { type: 'string' }, name: { type: 'string' } } },
+      refundPaidAt: { type: ['string', 'null'], format: 'date-time' }, payoutReference: { type: ['string', 'null'] },
+    },
+  },
+  RiderSummary: {
+    type: 'object',
+    properties: {
+      id: { type: 'string' }, name: { type: 'string' }, email: { type: 'string' }, isActive: { type: 'boolean' },
+      openDeliveries: { type: 'integer' }, openPickups: { type: 'integer' },
+      cashInHandPaise: { type: 'integer', description: 'Cash collected and not yet handed to the shop. Negative means the shop owes the rider.' },
+    },
+  },
+  RiderCashEntry: {
+    type: 'object',
+    description: 'A permanent ledger entry (the database refuses edits and deletes).',
+    properties: {
+      id: { type: 'string' },
+      type: { type: 'string', enum: ['COD_COLLECTED', 'REFUND_PAID', 'HANDOVER', 'CORRECTION'] },
+      amountPaise: { type: 'integer', description: 'Signed: positive adds to the cash the rider holds, negative takes from it.' },
+      note: { type: ['string', 'null'] }, recordedByName: { type: 'string' },
+      happenedAt: { type: 'string', format: 'date-time' }, createdAt: { type: 'string', format: 'date-time' },
+      order: { type: ['object', 'null'], properties: { id: { type: 'string' }, orderNumber: { type: 'string' } } },
+      returnReference: { type: ['string', 'null'] },
+    },
+  },
+  RiderActionResult: {
+    type: 'object',
+    properties: {
+      order: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' }, orderNumber: { type: 'string' }, orderStatus: { type: 'string' }, paymentStatus: { type: 'string' },
+          grandTotalPaise: { type: 'integer' }, amountPaidPaise: { type: 'integer' }, amountDuePaise: { type: 'integer' },
+        },
+      },
+      cashInHandPaise: { type: 'integer' },
+    },
+  },
   AdminOrder: {
     allOf: [ref('Order'), {
       type: 'object',
@@ -599,6 +685,28 @@ const responses: Record<string, Json> = {
 };
 
 // ---------------------------------------------------------------- operations
+
+const REQUEST_ID = '3f2b8c1e-7a4d-4e9b-9c2a-1d5e8f7a6b40';
+const RIDER_ID = 'clx9r2k4a0001abcd1234rider0';
+const PAYMENT_ID = 'clx9y2k4a0001abcd1234paymnt';
+const RETURN_ID = 'clx9t2k4a0001abcd1234return';
+const exampleRiderRef = { id: RIDER_ID, name: 'Ravi Kumar', isActive: true };
+const examplePayment = {
+  id: PAYMENT_ID, kind: 'RECEIVED', method: 'UPI', amountPaise: 10000, reference: 'UPI-4471-AXIS', note: null, reversesId: null,
+  recordedByName: 'Shop Owner', happenedAt: NOW, createdAt: NOW, reversed: false, collectedByRider: null,
+};
+const exampleRider = { id: RIDER_ID, name: 'Ravi Kumar', email: 'ravi@doorkart.in', isActive: true, openDeliveries: 2, openPickups: 1, cashInHandPaise: 23000 };
+const exampleCashEntry = {
+  id: 'clx9e2k4a0001abcd1234entry0', type: 'COD_COLLECTED', amountPaise: 23000, note: null, recordedByName: 'Ravi Kumar', happenedAt: NOW, createdAt: NOW,
+  order: { id: ORDER_ID, orderNumber: ORDER_NUMBER }, returnReference: null,
+};
+const exampleRiderOrderResult = { id: ORDER_ID, orderNumber: ORDER_NUMBER, orderStatus: 'DELIVERED', paymentStatus: 'COLLECTED', grandTotalPaise: 23000, amountPaidPaise: 23000, amountDuePaise: 0 };
+const exampleReturnCase = {
+  id: RETURN_ID, orderId: ORDER_ID, kind: 'RETURN_REFUND', status: 'APPROVED', reason: 'Wrong colour delivered',
+  requestedAmountPaise: 10500, approvedAmountPaise: 10500, refundTiming: 'AT_PICKUP', goodsStage: 'PICKUP_SCHEDULED',
+  pickupScheduledFor: NOW, pickupSlot: '4-6 pm', pickupAssigneeName: 'Ravi Kumar', pickupAttempts: 0, pickupRider: { id: RIDER_ID, name: 'Ravi Kumar' },
+  pickedUpAt: null, refundPaidAt: null, refundMethod: 'CASH', payoutReference: null, createdAt: NOW, updatedAt: NOW,
+};
 
 const idParam = (what: string, example: string) => pathParam('id', `${what} id`, example);
 const orderNumberParam = pathParam('orderNumber', 'Order number', ORDER_NUMBER);
@@ -1015,6 +1123,68 @@ const paths: Record<string, Record<string, Json>> = {
       data: ref('AdminOrder'), example: { ...exampleAdminOrderDetail, orderStatus: 'OUT_FOR_DELIVERY' }, errors: [400, 401, 403, 404, 409],
     }),
   },
+  '/admin/orders/{id}/payments': {
+    post: operation({
+      tag: 'Admin: Payments', summary: 'Record money received (advance, part or the rest)', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
+      description: [
+        'Prepaid, part-paid and cash-on-delivery orders all record money the same way: one permanent payment row per amount received, recorded by the shop (there is no payment gateway).',
+        'The amount cannot exceed what is still due. `collectedByRiderId` (cash only) means a rider took the cash at the door: it then counts as cash that rider holds until handed over.',
+        'Safe to retry: the same `requestId` with the same details returns the first result; other details are refused with `IDEMPOTENCY_CONFLICT`.',
+      ].join('\n\n'),
+      body: jsonBody('POST /admin/orders/{id}/payments', receivePaymentBody, {
+        upiAdvance: { summary: 'UPI advance before delivery', value: { requestId: REQUEST_ID, amountPaise: 10000, method: 'UPI', reference: 'UPI-4471-AXIS' } },
+        riderCash: { summary: 'Cash taken by a rider at the door', value: { requestId: REQUEST_ID, amountPaise: 23000, method: 'CASH', collectedByRiderId: RIDER_ID } },
+      }),
+      data: ref('AdminOrder'), example: { ...exampleAdminOrderDetail, amountPaidPaise: 10000, amountDuePaise: 13000, payments: [examplePayment] },
+      errors: [400, 401, 404, [409, 'IDEMPOTENCY_CONFLICT', 'This retry key was already used for a different payment.'], [422, 'PAYMENT_NOT_ALLOWED', 'Only 13000 paise is still due on this order.']],
+    }),
+  },
+  '/admin/orders/{id}/payments/refund-advance': {
+    post: operation({
+      tag: 'Admin: Payments', summary: 'Give money back before delivery', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
+      description: 'For an order that is not delivered (including after a failed delivery), for example before cancelling it: an order with money on it cannot be cancelled until that money is refunded. A reason is required. A delivered order is refunded through a return case instead.',
+      body: jsonBody('POST /admin/orders/{id}/payments/refund-advance', refundAdvanceBody, {
+        valid: { summary: 'Advance returned by UPI', value: { requestId: REQUEST_ID, amountPaise: 10000, method: 'UPI', reference: 'UPI-REF-8821', reason: 'Customer cancelled before dispatch' } },
+      }),
+      data: ref('AdminOrder'), example: { ...exampleAdminOrderDetail, amountPaidPaise: 0, amountDuePaise: 23000 },
+      errors: [400, 401, 404, 409, [422, 'PAYMENT_NOT_ALLOWED', 'Advance refunds are for orders not yet delivered. A delivered order is refunded through a return case.']],
+    }),
+  },
+  '/admin/orders/{id}/payments/{paymentId}/reverse': {
+    post: operation({
+      tag: 'Admin: Payments', summary: 'Reverse a payment recorded by mistake (super admin)', security: 'admin',
+      parameters: [idParam('Order', ORDER_ID), pathParam('paymentId', 'Payment id (from the order\'s `payments`)', PAYMENT_ID)],
+      description: 'Nothing is deleted: a correcting entry cancels the payment and both stay in the list. A rider\'s cash payment is also taken off that rider\'s cash. Refused once a return case exists for the order.',
+      body: jsonBody('POST /admin/orders/{id}/payments/{paymentId}/reverse', reversePaymentBody, {
+        valid: { summary: 'Reason is required', value: { requestId: REQUEST_ID, reason: 'Recorded on the wrong order' } },
+      }),
+      data: ref('AdminOrder'), example: { ...exampleAdminOrderDetail, amountPaidPaise: 0, amountDuePaise: 23000 },
+      errors: [400, 401, 403, [404, 'PAYMENT_NOT_FOUND', 'This payment does not exist on this order.'], [409, 'INVALID_PAYMENT_TRANSITION', 'This payment was already reversed.']],
+    }),
+  },
+  '/admin/orders/{id}/rider': {
+    post: operation({
+      tag: 'Admin: Riders', summary: 'Give an order to a rider, move it, or take it back', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
+      description: 'Only while the order is PLACED, CONFIRMED, PACKED or OUT_FOR_DELIVERY, and only to an active rider. Moving an order away from a rider (to another or to nobody: `riderId: null`) needs a reason. Every change is kept in the order\'s rider history.',
+      body: jsonBody('POST /admin/orders/{id}/rider', assignBody, {
+        assign: { summary: 'First assignment', value: { requestId: REQUEST_ID, riderId: RIDER_ID } },
+        move: { summary: 'Move to another rider', value: { requestId: REQUEST_ID, riderId: RIDER_ID, reason: 'Ravi is off sick today' } },
+      }),
+      data: ref('AdminOrder'), example: { ...exampleAdminOrderDetail, rider: exampleRiderRef, riderAssignedAt: NOW },
+      errors: [400, 401, 404, [422, 'REASON_REQUIRED', 'This order already has a rider. Give a reason for moving it.']],
+    }),
+  },
+  '/admin/orders/assign-rider': {
+    post: operation({
+      tag: 'Admin: Riders', summary: 'Give several orders to one rider (all or nothing)', security: 'admin',
+      description: 'Up to 100 orders. Orders that already belong to the chosen rider are left as they are. If any order cannot be assigned, none are.',
+      body: jsonBody('POST /admin/orders/assign-rider', bulkAssignBody, {
+        valid: { summary: 'Two orders to one rider', value: { requestId: REQUEST_ID, orderIds: [ORDER_ID, 'clx9o2k4a0002abcd1234order1'], riderId: RIDER_ID } },
+      }),
+      data: { type: 'object', additionalProperties: true }, example: { changed: 2 },
+      errors: [400, 401, 404, 422],
+    }),
+  },
 
   // ------------------------------------------------------------ Admin: products
   '/admin/products': {
@@ -1117,6 +1287,217 @@ const paths: Record<string, Record<string, Json>> = {
       data: ref('AdminDeliveryArea'), example: exampleAdminArea, errors: [400, 401, 404, 409],
     }),
   },
+
+  // ------------------------------------------------------------ Admin: returns and refunds
+  '/admin/returns': {
+    get: operation({
+      tag: 'Admin: Returns', summary: 'List return and refund cases', security: 'admin',
+      parameters: queryParameters(returnListQuery, { page: 1, limit: 25, search: 'DK-2026', status: 'APPROVED', kind: 'RETURN_REFUND', goodsStage: 'PICKUP_SCHEDULED' }),
+      data: page(ref('ReturnCase')), example: { items: [exampleReturnCase], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } }, errors: [400, 401],
+    }),
+    post: operation({
+      tag: 'Admin: Returns', summary: 'Open a return or refund case for a delivered order', security: 'admin', status: 201, okDescription: 'Created',
+      description: 'Return only (no money), refund only (no goods) or return and refund. Quantities cannot exceed what is still returnable; only one open case per order. `clientRequestId` makes it safe to retry.',
+      body: jsonBody('POST /admin/returns', createReturnBody, {
+        valid: { summary: 'Return one item for a refund', value: { clientRequestId: REQUEST_ID, orderId: ORDER_ID, kind: 'RETURN_REFUND', reason: 'Wrong colour delivered', requestedAmountPaise: 10500, items: [{ orderItemId: 'clx9i2k4a0001abcd1234item00', quantity: 1 }] } },
+      }),
+      data: ref('ReturnCase'), example: { ...exampleReturnCase, status: 'REQUESTED', approvedAmountPaise: null }, errors: [400, 401, 404, 409, 422],
+    }),
+  },
+  '/admin/returns/summary': {
+    get: operation({ tag: 'Admin: Returns', summary: 'Counts and money owed for the Returns page', security: 'admin', data: { type: 'object', additionalProperties: true }, example: { total: 3, requested: 1, approved: 1, completed: 1, rejected: 0, awaitingPayoutPaise: 10500, refundedPaise: 5000, waitingPickup: 1, pickupsDue: 1, notSellableUnits: 0 }, errors: [401] }),
+  },
+  '/admin/returns/pickups': {
+    get: operation({
+      tag: 'Admin: Returns', summary: 'Pickups planned for a shop day', security: 'admin',
+      parameters: queryParameters(pickupsQuery, { date: '2026-11-04' }),
+      description: 'Pickups scheduled for the day (IST, default today), plus how many are overdue from earlier days and how many approved returns still have no pickup day.',
+      data: { type: 'object', additionalProperties: true }, example: { date: '2026-11-04', pickups: [exampleReturnCase], overdue: 0, unscheduled: 1 }, errors: [400, 401],
+    }),
+  },
+  '/admin/returns/reconciliation': {
+    get: operation({
+      tag: 'Admin: Returns', summary: 'Cash collected against cash refunds paid, for a period', security: 'admin',
+      parameters: queryParameters(reconciliationQuery, { from: '2026-11-01', to: '2026-11-04' }),
+      data: { type: 'object', additionalProperties: true }, example: { from: '2026-11-01', to: '2026-11-04', collectedPaise: 184500, refundedPaise: 10500, netCashMovementPaise: 174000, approvedAwaitingPaise: 0, completedCases: 1 }, errors: [400, 401],
+    }),
+  },
+  '/admin/returns/order/{id}': {
+    get: operation({ tag: 'Admin: Returns', summary: 'An order\'s returnable items, cases and money', security: 'admin', parameters: [idParam('Order', ORDER_ID)], data: { type: 'object', additionalProperties: true }, example: { order: { id: ORDER_ID, orderNumber: ORDER_NUMBER, orderStatus: 'DELIVERED' }, summary: { collectedPaise: 23000, completedRefundPaise: 0, approvedAwaitingPaise: 10500, remainingRefundablePaise: 12500, netCashRetainedPaise: 23000 }, cases: [exampleReturnCase] }, errors: [401, 404] }),
+  },
+  '/admin/returns/{id}': {
+    get: operation({ tag: 'Admin: Returns', summary: 'A case with its items and full action history', security: 'admin', parameters: [idParam('Return case', RETURN_ID)], data: ref('ReturnCase'), example: exampleReturnCase, errors: [401, [404, 'RETURN_NOT_FOUND', 'This return/refund case does not exist.']] }),
+  },
+  '/admin/returns/{id}/actions': {
+    post: operation({
+      tag: 'Admin: Returns', summary: 'Move a case along: approve, schedule pickup, pick up, receive, pay refund…', security: 'admin', parameters: [idParam('Return case', RETURN_ID)],
+      description: [
+        'One endpoint for every step, chosen by `action`: APPROVE, REJECT, SCHEDULE_PICKUP, PICKUP_FAILED, PICK_UP, RECEIVE, RESTOCK, PAY_REFUND and more. A note is always required; doorstep steps may say who did them and when (`performedByName`, `performedAt`).',
+        'A refund paid at the door is recorded with PICK_UP and its receipt number; otherwise PAY_REFUND after inspection. Cash handed back by a rider comes out of the cash that rider holds.',
+        'Retrying with the same `requestId` and details returns the first result; a receipt number cannot be reused.',
+      ].join('\n\n'),
+      body: jsonBody('POST /admin/returns/{id}/actions', returnActionBody, {
+        approve: { summary: 'Approve, refund at the door', value: { requestId: REQUEST_ID, note: 'Agreed on the phone', action: 'APPROVE', approvedAmountPaise: 10500, refundTiming: 'AT_PICKUP' } },
+        schedule: { summary: 'Schedule the pickup with a rider', value: { requestId: REQUEST_ID, note: 'Customer free after 4 pm', action: 'SCHEDULE_PICKUP', pickupDate: '2026-11-05', pickupSlot: '4-6 pm', riderId: RIDER_ID } },
+        pickUp: { summary: 'Picked up, refund paid at the door', value: { requestId: REQUEST_ID, note: 'Box opened, all parts there', action: 'PICK_UP', payoutReference: 'DOOR-41' } },
+        payRefund: { summary: 'Refund paid later by UPI', value: { requestId: REQUEST_ID, note: 'Paid after inspection', action: 'PAY_REFUND', payoutReference: 'UPI-REF-8822', method: 'UPI' } },
+      }),
+      data: ref('ReturnCase'), example: { ...exampleReturnCase, goodsStage: 'PICKED_UP', refundPaidAt: NOW, payoutReference: 'DOOR-41' },
+      errors: [400, 401, 404, [409, 'RETURN_NOT_ALLOWED', 'This refund is paid at the door: record the receipt number of the cash handed back.'], 422],
+    }),
+  },
+  '/admin/returns/{id}/pickup-rider': {
+    post: operation({
+      tag: 'Admin: Returns', summary: 'Give a pickup to a rider, move it, or take it back', security: 'admin', parameters: [idParam('Return case', RETURN_ID)],
+      description: 'Same rules as an order\'s rider: an active rider, and a reason when it moves away from one.',
+      body: jsonBody('POST /admin/returns/{id}/pickup-rider', assignBody, {
+        valid: { summary: 'Give the pickup to a rider', value: { requestId: REQUEST_ID, riderId: RIDER_ID } },
+      }),
+      data: ref('ReturnCase'), example: exampleReturnCase, errors: [400, 401, 404, 422],
+    }),
+  },
+
+  // ------------------------------------------------------------ Admin: riders and cash
+  '/admin/riders': {
+    get: operation({ tag: 'Admin: Riders', summary: 'Riders with open work and cash in hand', security: 'admin', data: { type: 'array', items: ref('RiderSummary') }, example: [exampleRider], errors: [401] }),
+  },
+  '/admin/riders/{id}': {
+    get: operation({ tag: 'Admin: Riders', summary: 'One rider: cash in hand, open work, last handover', security: 'admin', parameters: [idParam('Rider', RIDER_ID)], data: { type: 'object', additionalProperties: true }, example: { ...exampleRider, lastLoginAt: NOW, lastHandover: { amountPaise: 50000, happenedAt: NOW, recordedByName: 'Shop Owner' } }, errors: [401, [404, 'RIDER_NOT_AVAILABLE', 'This rider does not exist.']] }),
+  },
+  '/admin/riders/{id}/ledger': {
+    get: operation({
+      tag: 'Admin: Riders', summary: 'A rider\'s cash entries, newest first', security: 'admin', parameters: [idParam('Rider', RIDER_ID), ...queryParameters(ledgerQuery, { page: 1, limit: 25, from: '2026-11-01', to: '2026-11-04' })],
+      description: 'Permanent entries: COD_COLLECTED (+), REFUND_PAID (−), HANDOVER (−) and CORRECTION (±). Cash in hand is their sum.',
+      data: page(ref('RiderCashEntry')), example: { items: [exampleCashEntry], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } }, errors: [400, 401],
+    }),
+  },
+  '/admin/riders/{id}/history': {
+    get: operation({
+      tag: 'Admin: Riders', summary: 'What a rider did in a period', security: 'admin', parameters: [idParam('Rider', RIDER_ID), ...queryParameters(periodQuery, { from: '2026-11-01', to: '2026-11-04' })],
+      description: 'Deliveries (with failure reasons), pickups, moves to or from the rider and cash entries, with the cash held at the start and end. Shop days in IST; at most one year. Defaults to today.',
+      data: { type: 'object', additionalProperties: true },
+      example: { rider: { id: RIDER_ID, name: 'Ravi Kumar' }, from: '2026-11-04', to: '2026-11-04', cash: { openingPaise: 0, collectedPaise: 23000, refundsPaidPaise: 0, handedOverPaise: 23000, correctionsPaise: 0, closingPaise: 0 }, deliveries: [], pickups: [], moves: [], entries: [exampleCashEntry] },
+      errors: [400, 401, 404],
+    }),
+  },
+  '/admin/riders/{id}/history/export': {
+    get: download({ tag: 'Admin: Riders', summary: 'The same history as an Excel file', parameters: [idParam('Rider', RIDER_ID), ...queryParameters(periodQuery, { from: '2026-11-01', to: '2026-11-04' })], filename: 'doorkart-rider-ravi-kumar-2026-11-01-to-2026-11-04.xlsx', sheets: 'Summary, Deliveries, Pickups, Moves, Cash' }),
+  },
+  '/admin/riders/{id}/handovers': {
+    post: operation({
+      tag: 'Admin: Riders', summary: 'Record cash a rider hands to the shop', security: 'admin', status: 201, okDescription: 'Recorded', parameters: [idParam('Rider', RIDER_ID)],
+      description: 'Admin or super admin. Never more than the rider holds. Safe to retry with the same `requestId`.',
+      body: jsonBody('POST /admin/riders/{id}/handovers', handoverBody, {
+        valid: { summary: 'Evening handover', value: { requestId: REQUEST_ID, amountPaise: 23000, note: 'Handed in at the counter' } },
+      }),
+      data: { type: 'object', properties: { cashInHandPaise: { type: 'integer' } } }, example: { cashInHandPaise: 0 },
+      errors: [400, 401, 404, 409, [422, 'CASH_LIMIT_EXCEEDED', 'Ravi Kumar holds 20000 paise; a handover cannot be more than that.']],
+    }),
+  },
+  '/admin/riders/{id}/corrections': {
+    post: operation({
+      tag: 'Admin: Riders', summary: 'Correct a rider\'s cash balance (super admin)', security: 'admin', status: 201, okDescription: 'Recorded', parameters: [idParam('Rider', RIDER_ID)],
+      description: 'A signed amount with a reason: negative when the rider holds less than recorded, positive when more. Kept permanently; never an edit.',
+      body: jsonBody('POST /admin/riders/{id}/corrections', correctionBody, {
+        short: { summary: 'Counted ₹50 short', value: { requestId: REQUEST_ID, amountPaise: -5000, reason: 'Counted 50 short at the evening handover' } },
+      }),
+      data: { type: 'object', properties: { cashInHandPaise: { type: 'integer' } } }, example: { cashInHandPaise: 18000 }, errors: [400, 401, 403, 404, 409],
+    }),
+  },
+  '/admin/cash/daily': {
+    get: operation({
+      tag: 'Admin: Cash', summary: 'One shop day of money in and out', security: 'admin', parameters: queryParameters(dayQuery, { date: '2026-11-04' }),
+      description: 'Money received by method (after advance refunds and reversals), counter cash and rider cash apart, cash handed in by riders, cash refunds paid by the shop and by riders, cash into the shop\'s drawer, and each rider\'s opening and closing balance. Defaults to today (IST).',
+      data: { type: 'object', additionalProperties: true },
+      example: { day: '2026-11-04', received: { CASH: 46000, UPI: 10000 }, cash: { atCounterPaise: 23000, byRidersPaise: 23000, handedOverByRidersPaise: 23000, refundsPaidByShopPaise: 0, refundsPaidByRidersPaise: 0, intoShopPaise: 46000, withRidersAtClosePaise: 0 }, refunds: {}, riders: [{ riderId: RIDER_ID, name: 'Ravi Kumar', isActive: true, openingPaise: 0, collectedPaise: 23000, refundsPaidPaise: 0, handedOverPaise: 23000, correctionsPaise: 0, closingPaise: 0 }] },
+      errors: [400, 401],
+    }),
+  },
+  '/admin/cash/daily/export': {
+    get: download({ tag: 'Admin: Cash', summary: 'The same day as an Excel file', parameters: queryParameters(dayQuery, { date: '2026-11-04' }), filename: 'doorkart-cash-2026-11-04.xlsx', sheets: 'Summary, Riders, Payments, Rider cash, Refunds' }),
+  },
+
+  // ------------------------------------------------------------ Rider app
+  '/rider/auth/login': {
+    post: operation({
+      tag: 'Rider app', summary: 'Rider sign in (returns a bearer token)', security: 'none',
+      description: 'Rider accounts only: a shop account gets the same `INVALID_CREDENTIALS` answer as a wrong password. Send the token as `Authorization: Bearer <token>` on every other `/rider` request. It ends at once on sign-out or when the rider is deactivated. Shares the admin panel\'s sign-in attempt limits.',
+      body: jsonBody('POST /rider/auth/login', loginBodySchema, {
+        valid: { summary: 'Rider', value: { email: 'ravi@doorkart.in', password: 'the-rider-password' } },
+      }),
+      data: { type: 'object', additionalProperties: true }, example: { token: 'p0Q3sJ8m-rider-session-token-example', expiresAt: '2026-12-04T09:30:00.000Z', rider: { id: RIDER_ID, name: 'Ravi Kumar', email: 'ravi@doorkart.in' } },
+      errors: [400, [401, 'INVALID_CREDENTIALS', 'Incorrect email or password.'], 429],
+    }),
+  },
+  '/rider/auth/me': {
+    get: operation({ tag: 'Rider app', summary: 'Who am I', security: 'rider', data: { type: 'object', additionalProperties: true }, example: { rider: { id: RIDER_ID, name: 'Ravi Kumar', email: 'ravi@doorkart.in' } }, errors: [401, 403] }),
+  },
+  '/rider/auth/logout': {
+    post: operation({ tag: 'Rider app', summary: 'Sign out (ends this token)', security: 'rider', data: { type: 'object', properties: { loggedOut: { type: 'boolean' } } }, example: { loggedOut: true }, errors: [401] }),
+  },
+  '/rider/today': {
+    get: operation({
+      tag: 'Rider app', summary: 'My open deliveries and pickups, and the cash I hold', security: 'rider',
+      description: 'Only the signed-in rider\'s own work. Each delivery says how much cash to collect (`amountDuePaise`, 0 when prepaid); each pickup how much cash to hand back at the door (`refundAtDoorPaise`).',
+      data: { type: 'object', additionalProperties: true },
+      example: { cashInHandPaise: 23000, deliveries: [{ id: ORDER_ID, orderNumber: ORDER_NUMBER, orderStatus: 'OUT_FOR_DELIVERY', customerName: 'Asha Verma', customerPhone: '9876543210', ...exampleDeliveryAddress, totalPaise: 23000, amountDuePaise: 23000, items: [{ productName: 'Classmate Notebook A4 (180 pages)', packLabel: null, quantity: 2 }] }], pickups: [] },
+      errors: [401, 403],
+    }),
+  },
+  '/rider/cash': {
+    get: operation({ tag: 'Rider app', summary: 'The cash I hold right now', security: 'rider', data: { type: 'object', properties: { cashInHandPaise: { type: 'integer' } } }, example: { cashInHandPaise: 23000 }, errors: [401, 403] }),
+  },
+  '/rider/ledger': {
+    get: operation({ tag: 'Rider app', summary: 'My cash entries, newest first', security: 'rider', parameters: queryParameters(ledgerQuery, { page: 1, limit: 10 }), data: page(ref('RiderCashEntry')), example: { items: [exampleCashEntry], pagination: { page: 1, limit: 10, total: 1, totalPages: 1 } }, errors: [400, 401, 403] }),
+  },
+  '/rider/orders/{id}/start': {
+    post: operation({ tag: 'Rider app', summary: 'A packed order leaves with me', security: 'rider', parameters: [idParam('Order', ORDER_ID)], description: 'PACKED → OUT_FOR_DELIVERY. Calling it again once on its way answers with the current state.', data: ref('RiderActionResult'), example: { order: { ...exampleRiderOrderResult, orderStatus: 'OUT_FOR_DELIVERY' }, cashInHandPaise: 0 }, errors: [401, 403, [404, 'ORDER_NOT_FOUND', 'This order is not on your list.'], 409] }),
+  },
+  '/rider/orders/{id}/delivered': {
+    post: operation({
+      tag: 'Rider app', summary: 'Delivered, with the cash I collected', security: 'rider', parameters: [idParam('Order', ORDER_ID)],
+      description: 'The delivery and the cash are saved together or not at all. `cashCollectedPaise` is required (0 when nothing was taken, e.g. prepaid); less than the amount due is allowed (the rest stays due), more is refused. The cash then counts as mine until I hand it in. Safe to retry with the same `requestId`.',
+      body: jsonBody('POST /rider/orders/{id}/delivered', riderDeliveredBody, {
+        cash: { summary: 'Collected the full amount', value: { requestId: REQUEST_ID, cashCollectedPaise: 23000 } },
+        prepaid: { summary: 'Prepaid: collected nothing', value: { requestId: REQUEST_ID, cashCollectedPaise: 0 } },
+      }),
+      data: ref('RiderActionResult'), example: { order: exampleRiderOrderResult, cashInHandPaise: 23000 },
+      errors: [400, 401, 403, [404, 'ORDER_NOT_FOUND', 'This order is not on your list.'], [409, 'INVALID_ORDER_TRANSITION', 'Start the delivery first: this order is not out for delivery.'], [422, 'PAYMENT_NOT_ALLOWED', 'Only ₹230.00 is due on this order.']],
+    }),
+  },
+  '/rider/orders/{id}/failed': {
+    post: operation({
+      tag: 'Rider app', summary: 'Could not deliver, with the reason', security: 'rider', parameters: [idParam('Order', ORDER_ID)],
+      description: 'OUT_FOR_DELIVERY → DELIVERY_FAILED; the goods come back and the shop sends it out again or cancels it. Refused if money was taken on this trip until that is refunded or reversed. Repeating it with the same reason answers with the current state.',
+      body: jsonBody('POST /rider/orders/{id}/failed', riderFailedBody, {
+        valid: { summary: 'Customer not at home', value: { reason: 'Customer not at home' } },
+      }),
+      data: ref('RiderActionResult'), example: { order: { ...exampleRiderOrderResult, orderStatus: 'DELIVERY_FAILED', paymentStatus: 'PENDING', amountPaidPaise: 0, amountDuePaise: 23000 }, cashInHandPaise: 0 },
+      errors: [400, 401, 403, [404, 'ORDER_NOT_FOUND', 'This order is not on your list.'], [409, 'INVALID_ORDER_TRANSITION', 'Money was taken on this delivery, so it cannot be marked failed. Refund it to the customer first or, if it was recorded by mistake, reverse it.']],
+    }),
+  },
+  '/rider/pickups/{id}/picked-up': {
+    post: operation({
+      tag: 'Rider app', summary: 'Picked up the return', security: 'rider', parameters: [idParam('Return case', RETURN_ID)],
+      description: 'When the refund is paid at the door, `receiptNumber` (the number on the cash handed back) is required and the refund comes out of the cash I hold. Safe to retry with the same `requestId`.',
+      body: jsonBody('POST /rider/pickups/{id}/picked-up', riderPickedUpBody, {
+        doorRefund: { summary: 'With a refund paid at the door', value: { requestId: REQUEST_ID, receiptNumber: 'DOOR-41' } },
+        plain: { summary: 'No refund at the door', value: { requestId: REQUEST_ID, note: 'Box opened, all parts there' } },
+      }),
+      data: { type: 'object', additionalProperties: true }, example: { pickup: { id: RETURN_ID, reference: 'RT-1234RT', goodsStage: 'PICKED_UP', refundPaid: true }, cashInHandPaise: 12500 },
+      errors: [400, 401, 403, [404, 'RETURN_NOT_FOUND', 'This pickup is not on your list.'], 409],
+    }),
+  },
+  '/rider/pickups/{id}/missed': {
+    post: operation({
+      tag: 'Rider app', summary: 'Could not pick up, with the reason', security: 'rider', parameters: [idParam('Return case', RETURN_ID)],
+      body: jsonBody('POST /rider/pickups/{id}/missed', riderMissedBody, {
+        valid: { summary: 'Nobody home', value: { requestId: REQUEST_ID, reason: 'Nobody home, phone off' } },
+      }),
+      data: { type: 'object', additionalProperties: true }, example: { pickup: { id: RETURN_ID, reference: 'RT-1234RT', goodsStage: 'WAITING', refundPaid: false }, cashInHandPaise: 0 },
+      errors: [400, 401, 403, [404, 'RETURN_NOT_FOUND', 'This pickup is not on your list.'], 409],
+    }),
+  },
 };
 
 // ---------------------------------------------------------------- document
@@ -1135,6 +1516,11 @@ const TAGS: [string, string][] = [
   ['Admin: Products', 'Product catalogue and audited stock adjustments.'],
   ['Admin: Categories', 'Dynamic category management.'],
   ['Admin: Delivery Areas', 'Areas, delivery charges and minimum orders.'],
+  ['Admin: Payments', 'Money received for orders (prepaid, part-paid, cash on delivery), advance refunds and reversals.'],
+  ['Admin: Returns', 'Return and refund cases: approval, pickups, inspection, restocking and payouts.'],
+  ['Admin: Riders', 'Rider assignment, each rider\'s cash, handovers, corrections and history.'],
+  ['Admin: Cash', 'Daily cash reconciliation and its Excel export.'],
+  ['Rider app', 'For the rider app: a rider\'s own work, with a bearer token. The panel\'s My day calls the same operations under /admin/rider with the admin cookie.'],
 ];
 
 /** /health lives at the server root, so its path item overrides the /api/v1 server. */
@@ -1160,14 +1546,15 @@ export function buildOpenApiDocument(): Json {
         '- **Money is integer paise** (₹105.00 = `10500`). Never floats.',
         '- The server is the source of truth for prices, delivery charge, totals and stock. Values sent by the client for those are rejected.',
         '- Request bodies are strict: unknown fields return `400 VALIDATION_ERROR`.',
-        '- Order status and payment status are independent. Payment is Cash on Delivery only for now.',
+        '- Order status and payment status are independent. Orders are cash on delivery; the shop can also record advance and part payments (Cash, UPI, bank transfer, card), with no payment gateway.',
         '',
         '**Authentication**',
         '- Customers: `Authorization: Bearer <token>` from the sign-in endpoints.',
         '- Admin: HttpOnly session cookie from `POST /admin/auth/login`.',
+        '- Riders (app): `Authorization: Bearer <token>` from `POST /rider/auth/login`.',
         '- Guests can read the catalogue. Placing an order requires a customer account.',
         '',
-        'Not yet documented here: reviews, notifications/devices, returns, staff, settings, customers and uploads endpoints.',
+        'Not yet documented here: reviews, notifications/devices, staff, settings, customers and uploads endpoints.',
       ].join('\n'),
     },
     servers: [{ url: API_VERSION_PREFIX, description: 'Same origin as this page' }],
@@ -1180,6 +1567,7 @@ export function buildOpenApiDocument(): Json {
         accountBearer: { type: 'http', scheme: 'bearer', description: 'Customer session token from `/auth/*` sign-in.' },
         adminCookie: { type: 'apiKey', in: 'cookie', name: 'bn_admin_session', description: 'Set by `POST /admin/auth/login`. Swagger UI cannot send cookies it did not receive, so log in through the `login` operation first.' },
         trackingToken: { type: 'apiKey', in: 'header', name: TRACKING_TOKEN_HEADER, description: 'Order tracking token, returned once when the order is placed.' },
+        riderBearer: { type: 'http', scheme: 'bearer', description: 'Rider session token from `POST /rider/auth/login` (rider accounts only).' },
       },
     },
   };
