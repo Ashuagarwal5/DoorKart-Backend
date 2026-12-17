@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import type { OrderStatus, Prisma } from '../../../generated/prisma/client.js';
 import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { phoneSearchDigits } from '../../../lib/mobile.js';
@@ -5,7 +7,8 @@ import { pageArgs, pageResult } from '../../../lib/pagination.js';
 import { prisma } from '../../../lib/prisma.js';
 import { readSettings } from '../../settings/settings.service.js';
 import { shopDateRange } from '../../../lib/time.js';
-import { emitDeliveryReopened, emitOrderStatusEvent, emitPaymentCollected, emitPaymentCollectionUndone } from '../../notifications/emitters.js';
+import { emitDeliveryReopened, emitOrderStatusEvent } from '../../notifications/emitters.js';
+import { paymentEntries, receivePaymentInTx, reverseAllPaymentsInTx } from '../payments/payments.service.js';
 import type { AdminContext } from '../auth/session.js';
 import {
   addStatusHistory,
@@ -40,6 +43,7 @@ const listSelect = {
   grandTotalPaise: true,
   paymentMethod: true,
   paymentStatus: true,
+  amountPaidPaise: true,
   orderStatus: true,
   createdAt: true,
   deliveredAt: true,
@@ -56,6 +60,7 @@ function toListItem(order: ListedOrder) {
     ...rest,
     cancelledBy: cancelledBy(order.orderStatus, statusHistory),
     returns: returnSummary(returnCases),
+    amountDuePaise: order.grandTotalPaise - order.amountPaidPaise,
     itemCount: items.reduce((count, item) => count + item.quantity, 0),
     // When each stage happened. Who did it is left to the order's own page.
     statusHistory: statusHistory.map((entry) => ({
@@ -117,6 +122,9 @@ function toDetail(order: DetailedOrder) {
     grandTotalPaise: order.grandTotalPaise,
     paymentMethod: order.paymentMethod,
     paymentStatus: order.paymentStatus,
+    // Money received so far (advance, part payments) and what is still due at the door.
+    amountPaidPaise: order.amountPaidPaise,
+    amountDuePaise: order.grandTotalPaise - order.amountPaidPaise,
     orderStatus: order.orderStatus,
     // What the admin panel may offer next, straight from the server's rules.
     allowedNextStatuses: ORDER_TRANSITIONS[order.orderStatus],
@@ -239,7 +247,7 @@ export async function listRecentOrders(limit: number) {
 async function customerInsight(customerId: string, thisOrderId: string) {
   const [customer, groups, others] = await Promise.all([
     prisma.customer.findUnique({ where: { id: customerId }, select: { createdAt: true, flag: true, flagNote: true, flaggedAt: true } }),
-    prisma.order.groupBy({ by: ['orderStatus', 'paymentStatus'], where: { customerId }, _count: { _all: true }, _sum: { grandTotalPaise: true } }),
+    prisma.order.groupBy({ by: ['orderStatus', 'paymentStatus'], where: { customerId }, _count: { _all: true }, _sum: { grandTotalPaise: true, amountPaidPaise: true } }),
     prisma.order.findMany({
       where: { customerId, id: { not: thisOrderId } },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
@@ -263,7 +271,7 @@ async function customerInsight(customerId: string, thisOrderId: string) {
     // A delivery that failed was not bought, so it is not money the customer spent.
     if (row.orderStatus === 'DELIVERY_FAILED') continue;
     totalSpendPaise += row._sum.grandTotalPaise ?? 0;
-    if (row.orderStatus === 'DELIVERED' && row.paymentStatus === 'PENDING') cashPendingPaise += row._sum.grandTotalPaise ?? 0;
+    if (row.orderStatus === 'DELIVERED' && row.paymentStatus === 'PENDING') cashPendingPaise += (row._sum.grandTotalPaise ?? 0) - (row._sum.amountPaidPaise ?? 0);
   }
   return {
     since: customer?.createdAt ?? null,
@@ -280,7 +288,11 @@ async function customerInsight(customerId: string, thisOrderId: string) {
 
 export async function getOrderDetail(
   id: string
-): Promise<AdminOrderDetail & { shop: Record<'address' | 'phone' | 'email', string | null>; customer: Awaited<ReturnType<typeof customerInsight>> }> {
+): Promise<AdminOrderDetail & {
+  shop: Record<'address' | 'phone' | 'email', string | null>;
+  customer: Awaited<ReturnType<typeof customerInsight>>;
+  payments: Awaited<ReturnType<typeof paymentEntries>>;
+}> {
   const order = await prisma.order.findUnique({ where: { id }, include: detailInclude });
   if (!order) {
     throw notFound('ORDER_NOT_FOUND', 'This order does not exist.');
@@ -293,10 +305,10 @@ export async function getOrderDetail(
     phone: settings.text('shop.phone') || null,
     email: settings.text('shop.email') || null,
   };
-  return { ...toDetail(order), shop, customer: await customerInsight(order.customerId, order.id) };
+  return { ...toDetail(order), shop, customer: await customerInsight(order.customerId, order.id), payments: await paymentEntries(order.id) };
 }
 
-type Rejection = { orderStatus: OrderStatus; paymentStatus: string } | null;
+type Rejection = { orderStatus: OrderStatus; paymentStatus: string; amountPaidPaise: number } | null;
 
 function rejectStatusChange(to: OrderStatus, current: Rejection) {
   if (!current) {
@@ -309,6 +321,13 @@ function rejectStatusChange(to: OrderStatus, current: Rejection) {
       'INVALID_ORDER_TRANSITION',
       'Cash has already been collected. Refund cases are available only after delivery; this order cannot be cancelled or marked delivery failed.',
       { from: current.orderStatus, to }
+    );
+  }
+  if (canNormallyMove && current.amountPaidPaise > 0) {
+    return conflict(
+      'INVALID_ORDER_TRANSITION',
+      'Money was already received for this order. Refund the advance first, then cancel it or mark the delivery failed.',
+      { from: current.orderStatus, to, paidPaise: current.amountPaidPaise }
     );
   }
   return conflict(
@@ -436,44 +455,16 @@ export async function undoCashCollection(
   reason: string,
   admin: AdminContext
 ): Promise<AdminOrderDetail> {
-  await prisma.$transaction(async (tx) => {
-    // The update locks the order, which is also the lock return-case changes take.
-    const { count } = await tx.order.updateMany({
-      where: { id, paymentStatus: 'COLLECTED' },
-      data: { paymentStatus: 'PENDING', paymentCollectedAt: null },
-    });
-    if (count === 0) {
-      if (!(await tx.order.findUnique({ where: { id }, select: { id: true } }))) {
-        throw notFound('ORDER_NOT_FOUND', 'This order does not exist.');
-      }
-      throw conflict('INVALID_PAYMENT_TRANSITION', 'No cash is recorded as collected for this order.');
-    }
-    if ((await tx.returnCase.count({ where: { orderId: id } })) > 0) {
-      throw unprocessable(
-        'ORDER_CORRECTION_NOT_ALLOWED',
-        'This order has a return or refund case, so the collected cash cannot be undone.'
-      );
-    }
-    const history = await tx.paymentStatusHistory.create({
-      data: {
-        orderId: id,
-        fromStatus: 'COLLECTED',
-        toStatus: 'PENDING',
-        note: `Correction: ${reason}`.slice(0, 500),
-        adminUserId: admin.id,
-      },
-    });
-    await emitPaymentCollectionUndone(tx, id, history.id);
-  });
-
+  // Every payment still standing gets a reversing entry; payments themselves are never edited.
+  await prisma.$transaction((tx) => reverseAllPaymentsInTx(tx, id, reason, admin));
   console.log(`[orders] ${admin.email} undid a cash collection (${id})`);
   return getOrderDetail(id);
 }
 
 /**
- * Records cash collection. It is separate from delivery on purpose: an order can be
- * DELIVERED with payment still PENDING. Only PENDING -> COLLECTED exists, and only once the
- * goods are on the road or delivered.
+ * "Mark cash collected": records whatever is still due as one cash payment, once the goods are on the road or
+ * delivered. It is separate from delivery on purpose: an order can be DELIVERED with payment still PENDING.
+ * Advance and part payments by any method go through the payments routes instead.
  */
 export async function recordPayment(
   id: string,
@@ -490,47 +481,39 @@ export async function recordPayment(
   }
 
   await prisma.$transaction(async (tx) => {
-    const { count } = await tx.order.updateMany({
-      where: {
-        id,
-        paymentStatus: 'PENDING',
-        orderStatus: { in: [...CASH_COLLECTION_STATUSES] },
-      },
-      data: { paymentStatus: 'COLLECTED', paymentCollectedAt: new Date() },
+    await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${id} FOR UPDATE`;
+    const current = await tx.order.findUnique({
+      where: { id },
+      select: { orderStatus: true, paymentStatus: true, grandTotalPaise: true, amountPaidPaise: true },
     });
-
-    if (count === 0) {
-      const current = await tx.order.findUnique({
-        where: { id },
-        select: { orderStatus: true, paymentStatus: true },
-      });
-      if (!current) {
-        throw notFound('ORDER_NOT_FOUND', 'This order does not exist.');
-      }
-      if (current.paymentStatus !== 'PENDING') {
-        throw conflict(
-          'INVALID_PAYMENT_TRANSITION',
-          `This order's payment is already ${current.paymentStatus}.`,
-          { from: current.paymentStatus, to: paymentStatus }
-        );
-      }
+    if (!current) {
+      throw notFound('ORDER_NOT_FOUND', 'This order does not exist.');
+    }
+    if (current.paymentStatus !== 'PENDING') {
+      throw conflict(
+        'INVALID_PAYMENT_TRANSITION',
+        `This order's payment is already ${current.paymentStatus}.`,
+        { from: current.paymentStatus, to: paymentStatus }
+      );
+    }
+    if (!CASH_COLLECTION_STATUSES.includes(current.orderStatus)) {
       throw unprocessable(
         'PAYMENT_NOT_ALLOWED',
         'Cash can only be collected once the order is out for delivery or delivered.',
         { orderStatus: current.orderStatus }
       );
     }
-
-    const paymentHistory = await tx.paymentStatusHistory.create({
-      data: {
-        orderId: id,
-        fromStatus: 'PENDING',
-        toStatus: 'COLLECTED',
-        note,
-        adminUserId: admin.id,
+    await receivePaymentInTx(
+      tx,
+      id,
+      {
+        requestId: randomUUID(),
+        amountPaise: current.grandTotalPaise - current.amountPaidPaise,
+        method: 'CASH',
+        ...(note ? { note } : {}),
       },
-    });
-    await emitPaymentCollected(tx, id, paymentHistory.id);
+      admin
+    );
   });
 
   return getOrderDetail(id);

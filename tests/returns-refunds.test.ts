@@ -165,7 +165,10 @@ describe('refund limits, retries and cash reconciliation', () => {
   it('reconciles by collection and payout IST dates independently of order date', async () => {
     const order = await delivered(); const id = await approved(order.id);
     await action(id,{action:'PAY_REFUND',payoutReference:'DATE-TEST'});
-    await prisma.order.update({where:{id:order.id},data:{paymentCollectedAt:new Date('2026-10-12T18:29:59.000Z')}});
+    // Payment rows are permanent, so the test lifts that rule for a moment to move the collection back a day.
+    await prisma.$executeRawUnsafe('ALTER TABLE "OrderPayment" DISABLE TRIGGER "OrderPayment_permanent"');
+    try { await prisma.$executeRaw`UPDATE "OrderPayment" SET "happenedAt" = ${new Date('2026-10-12T18:29:59.000Z')} WHERE "orderId" = ${order.id}`; }
+    finally { await prisma.$executeRawUnsafe('ALTER TABLE "OrderPayment" ENABLE TRIGGER "OrderPayment_permanent"'); }
     // Refunds count on the day the cash was handed back, not the day the case closed.
     await prisma.returnCase.update({where:{id},data:{refundPaidAt:new Date('2026-10-12T18:30:00.000Z'),completedAt:new Date('2026-10-20T10:00:00.000Z')}});
     const previous = (await admin.get(`${base}/reconciliation?from=2026-10-12&to=2026-10-12`)).body.data;

@@ -6,6 +6,7 @@ import { sendSuccess } from '../../../lib/http.js';
 import { prisma } from '../../../lib/prisma.js';
 import { shopDayKey, shopDayRange } from '../../../lib/time.js';
 import { listRecentOrders } from '../orders/admin-orders.service.js';
+import { netCashBetween } from '../payments/payments.service.js';
 
 const RECENT_ORDER_COUNT = 10;
 const LOW_STOCK_LIST_SIZE = 10;
@@ -32,7 +33,7 @@ type LowStockRow = {
  *  deliveredToday         orders marked DELIVERED today
  *  todayRevenuePaise      the grand total of orders DELIVERED today. Revenue is recognised
  *                         on delivery, and it says nothing about whether the cash was taken
- *  cashCollectedTodayPaise  the grand total of orders whose payment was marked COLLECTED
+ *  cashCollectedTodayPaise  cash received today across order payments (minus cash refunded or reversed today)
  *                         today. It can include orders delivered on an earlier day, and
  *                         it is never inferred from delivery
  *  cashPendingPaise       cash still owed on DELIVERED orders whose payment is PENDING
@@ -52,7 +53,8 @@ async function getDailySales(todayStart: Date) {
   const [placed, delivered, collected] = await Promise.all([
     prisma.order.findMany({ where: { createdAt: { gte: from } }, select: { createdAt: true } }),
     prisma.order.findMany({ where: { deliveredAt: { gte: from } }, select: { deliveredAt: true, grandTotalPaise: true } }),
-    prisma.order.findMany({ where: { paymentCollectedAt: { gte: from } }, select: { paymentCollectedAt: true, grandTotalPaise: true } }),
+    // Cash by the day it changed hands: received minus advance refunds and reversals (UPI and other methods are not cash).
+    prisma.orderPayment.findMany({ where: { method: 'CASH', happenedAt: { gte: from } }, select: { kind: true, amountPaise: true, happenedAt: true } }),
   ]);
 
   const days = new Map<string, { day: string; orders: number; delivered: number; revenuePaise: number; collectedPaise: number }>(
@@ -74,9 +76,9 @@ async function getDailySales(todayStart: Date) {
       day.revenuePaise += order.grandTotalPaise;
     }
   }
-  for (const order of collected) {
-    const day = on(order.paymentCollectedAt);
-    if (day) day.collectedPaise += order.grandTotalPaise;
+  for (const payment of collected) {
+    const day = on(payment.happenedAt);
+    if (day) day.collectedPaise += payment.kind === 'RECEIVED' ? payment.amountPaise : -payment.amountPaise;
   }
   return [...days.values()];
 }
@@ -129,13 +131,10 @@ export async function getDashboard(now: Date) {
     prisma.order.groupBy({ by: ['orderStatus'], _count: { _all: true } }),
     prisma.order.count({ where: { deliveredAt: today } }),
     prisma.order.aggregate({ where: { deliveredAt: today }, _sum: { grandTotalPaise: true } }),
-    prisma.order.aggregate({
-      where: { paymentCollectedAt: today },
-      _sum: { grandTotalPaise: true },
-    }),
+    netCashBetween(today.gte, today.lt),
     prisma.order.aggregate({
       where: { orderStatus: 'DELIVERED', paymentStatus: 'PENDING' },
-      _sum: { grandTotalPaise: true },
+      _sum: { grandTotalPaise: true, amountPaidPaise: true },
       _count: { _all: true },
     }),
     // Compares two columns, which the query builder cannot express, hence raw SQL.
@@ -170,8 +169,9 @@ export async function getDashboard(now: Date) {
     outForDeliveryOrders: ordersByStatus.OUT_FOR_DELIVERY,
     deliveredToday,
     todayRevenuePaise: revenue._sum.grandTotalPaise ?? 0,
-    cashCollectedTodayPaise: cashCollected._sum.grandTotalPaise ?? 0,
-    cashPendingPaise: cashPending._sum.grandTotalPaise ?? 0,
+    cashCollectedTodayPaise: cashCollected,
+    // What is still owed: totals minus any part payments already received.
+    cashPendingPaise: (cashPending._sum.grandTotalPaise ?? 0) - (cashPending._sum.amountPaidPaise ?? 0),
     deliveredUnpaidOrders: cashPending._count._all,
     lowStockCount: lowStockProducts.length,
     openReturns,

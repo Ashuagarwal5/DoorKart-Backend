@@ -69,14 +69,15 @@ export async function claimStatusChange(
     to: OrderStatus;
     extras?: StatusChangeExtras;
     requirePaymentPending?: boolean;
-    reject: (current: { orderStatus: OrderStatus; paymentStatus: string } | null) => AppError;
+    reject: (current: { orderStatus: OrderStatus; paymentStatus: string; amountPaidPaise: number } | null) => AppError;
   }
 ): Promise<void> {
   const { count } = await tx.order.updateMany({
     where: {
       id: options.orderId,
       orderStatus: { in: [...options.allowedFrom] },
-      ...(options.requirePaymentPending ? { paymentStatus: 'PENDING' as const } : {}),
+      // "No payment taken": not collected, and no advance or part payment either.
+      ...(options.requirePaymentPending ? { paymentStatus: 'PENDING' as const, amountPaidPaise: 0 } : {}),
     },
     data: { orderStatus: options.to, ...options.extras },
   });
@@ -84,7 +85,7 @@ export async function claimStatusChange(
   if (count === 0) {
     const current = await tx.order.findUnique({
       where: { id: options.orderId },
-      select: { orderStatus: true, paymentStatus: true },
+      select: { orderStatus: true, paymentStatus: true, amountPaidPaise: true },
     });
     throw options.reject(current);
   }

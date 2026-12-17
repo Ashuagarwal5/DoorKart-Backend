@@ -7,10 +7,11 @@ import { shopDateRange, shopDayKey, shopDayRange } from '../../../lib/time.js';
 import type { AdminContext } from '../auth/session.js';
 import { emitReturnEvents } from '../../notifications/emitters.js';
 import { EVENT_KEYS, type EventKey } from '../../notifications/events.js';
+import { netCashBetween } from '../payments/payments.service.js';
 import type { CreateReturnInput, PickupsQuery, ReturnActionInput, ReturnListQuery } from './returns.schemas.js';
 
 // The delivery address snapshot is included so a pickup can be planned from the case alone.
-const orderSelect = { id: true, orderNumber: true, customerId: true, customerName: true, customerPhone: true, grandTotalPaise: true, orderStatus: true, paymentStatus: true, paymentMethod: true, deliveredAt: true, paymentCollectedAt: true, addressLine1: true, addressLine2: true, area: true, landmark: true, city: true, pincode: true } satisfies Prisma.OrderSelect;
+const orderSelect = { id: true, orderNumber: true, customerId: true, customerName: true, customerPhone: true, grandTotalPaise: true, orderStatus: true, paymentStatus: true, paymentMethod: true, deliveredAt: true, paymentCollectedAt: true, amountPaidPaise: true, addressLine1: true, addressLine2: true, area: true, landmark: true, city: true, pincode: true } satisfies Prisma.OrderSelect;
 const include = { order: { select: orderSelect }, items: { include: { components: true, orderItem: { select: { productId: true, productName: true, sku: true, packLabel: true, quantity: true, unitPricePaise: true } } }, orderBy: { id: 'asc' } }, events: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } } satisfies Prisma.ReturnCaseInclude;
 type Case = Prisma.ReturnCaseGetPayload<{ include: typeof include }>;
 type OrderRow = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;
@@ -53,7 +54,8 @@ async function moneySummary(tx: TransactionClient, order: OrderRow) {
   const owed = await tx.returnCase.aggregate({ where: { orderId: order.id, status: 'APPROVED', refundPaidAt: null }, _sum: { approvedAmountPaise: true } });
   const completedRefundPaise = paid._sum.approvedAmountPaise ?? 0;
   const approvedAwaitingPaise = owed._sum.approvedAmountPaise ?? 0;
-  const collectedPaise = order.paymentStatus === 'COLLECTED' && order.paymentCollectedAt ? order.grandTotalPaise : 0;
+  // What the customer actually paid, by any method (cash at the door, an advance by UPI, ...).
+  const collectedPaise = order.amountPaidPaise;
   return { collectedPaise, completedRefundPaise, approvedAwaitingPaise, remainingRefundablePaise: Math.max(0, collectedPaise - completedRefundPaise - approvedAwaitingPaise), netCashRetainedPaise: collectedPaise - completedRefundPaise };
 }
 /** Paying `amount` (already counted as owed on this order) must stay within the cash actually collected. */
@@ -160,7 +162,7 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
           if (input.approvedAmountPaise > row.requestedAmountPaise || ((row.kind === 'RETURN_ONLY') !== (input.approvedAmountPaise === 0))) throw unprocessable('REFUND_LIMIT_EXCEEDED', 'Approved amount must match the case type and cannot exceed the request.');
           if (input.refundTiming === 'AT_PICKUP' && row.kind !== 'RETURN_REFUND') throw unprocessable('RETURN_NOT_ALLOWED', 'Only a return with a cash refund can be paid at the door.');
           const summary = await moneySummary(tx, order);
-          if (input.approvedAmountPaise > summary.remainingRefundablePaise) throw unprocessable('REFUND_LIMIT_EXCEEDED', 'Record cash collection first. Approved and completed refunds cannot exceed collected cash.');
+          if (input.approvedAmountPaise > summary.remainingRefundablePaise) throw unprocessable('REFUND_LIMIT_EXCEEDED', 'Refunds cannot exceed what the customer has paid for this order. Record the payment first.');
           await tx.returnCase.update({ where: { id }, data: { status: 'APPROVED', approvedAmountPaise: input.approvedAmountPaise, approvedAt: now, refundTiming: input.refundTiming } });
           details = { approvedAmountPaise: input.approvedAmountPaise, refundTiming: input.refundTiming };
           keys = [EVENT_KEYS.RETURN_APPROVED]; eventAmount = input.approvedAmountPaise; break;
@@ -256,9 +258,9 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
           if (!goodsReady) throw fail('Record receipt and inspection of the goods before paying the refund.');
           by = performed(input, admin, row, now);
           await assertPayable(tx, order, amount);
-          await tx.returnCase.update({ where: { id }, data: { refundPaidAt: by.at, refundPaidByName: by.name, payoutReference: input.payoutReference } });
+          await tx.returnCase.update({ where: { id }, data: { refundPaidAt: by.at, refundPaidByName: by.name, payoutReference: input.payoutReference, refundMethod: input.method } });
           reference = input.payoutReference;
-          details = { paidAmountPaise: amount, payoutReference: input.payoutReference, method: 'CASH' };
+          details = { paidAmountPaise: amount, payoutReference: input.payoutReference, method: input.method };
           keys = [EVENT_KEYS.REFUND_COMPLETED]; break;
         }
       }
@@ -345,10 +347,11 @@ export async function reconciliation(from?: string, to?: string) {
   const { start, end } = shopDateRange(from, to);
   const range = { ...(start ? { gte: start } : {}), ...(end ? { lt: end } : {}) };
   return prisma.$transaction(async tx => {
-    const cash = await tx.order.aggregate({ where: { paymentStatus: 'COLLECTED', paymentCollectedAt: { not: null, ...range } }, _sum: { grandTotalPaise: true } });
-    const refunds = await tx.returnCase.aggregate({ where: { refundPaidAt: { not: null, ...range } }, _sum: { approvedAmountPaise: true }, _count: true });
+    // Cash only: payments by UPI or bank, and refunds sent that way, never pass through the shop's cash.
+    const cashIn = await netCashBetween(start, end, tx);
+    const refunds = await tx.returnCase.aggregate({ where: { refundPaidAt: { not: null, ...range }, refundMethod: 'CASH' }, _sum: { approvedAmountPaise: true }, _count: true });
     const pending = await tx.returnCase.aggregate({ where: { status: 'APPROVED', refundPaidAt: null }, _sum: { approvedAmountPaise: true } });
-    const collectedPaise = cash._sum.grandTotalPaise ?? 0;
+    const collectedPaise = cashIn;
     const refundedPaise = refunds._sum.approvedAmountPaise ?? 0;
     return { from: from ?? null, to: to ?? null, collectedPaise, refundedPaise, netCashMovementPaise: collectedPaise - refundedPaise, approvedAwaitingPaise: pending._sum.approvedAmountPaise ?? 0, completedCases: refunds._count };
   }, { isolationLevel: 'RepeatableRead' });

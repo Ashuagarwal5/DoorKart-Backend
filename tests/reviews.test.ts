@@ -68,7 +68,8 @@ describe('review authentication and verified purchases', () => {
     const id = await delivered();
     await setting('requireCollectedPayment', 'true');
     expect((await submit()).status).toBe(403);
-    await prisma.order.update({ where: { id }, data: { paymentStatus: 'COLLECTED' } });
+    // Fully paid, as the payment rules would leave it.
+    await prisma.$executeRaw`UPDATE "Order" SET "paymentStatus" = 'COLLECTED', "amountPaidPaise" = "grandTotalPaise" WHERE "id" = ${id}`;
     await setting('purchaseWindowDays', '7');
     await prisma.order.update({ where: { id }, data: { deliveredAt: new Date(Date.now() - 8 * 86400000) } });
     expect((await submit()).status).toBe(403);

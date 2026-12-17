@@ -99,7 +99,7 @@ async function loadStats(customerIds?: string[]): Promise<Map<string, Stats>> {
     by: ['customerId', 'orderStatus', 'paymentStatus'],
     where: customerIds ? { customerId: { in: customerIds } } : {},
     _count: { _all: true },
-    _sum: { grandTotalPaise: true },
+    _sum: { grandTotalPaise: true, amountPaidPaise: true },
     _max: { createdAt: true },
     _min: { createdAt: true },
   });
@@ -118,7 +118,7 @@ async function loadStats(customerIds?: string[]): Promise<Map<string, Stats>> {
       bought.set(row.customerId, (bought.get(row.customerId) ?? 0) + count);
     }
     if (OPEN_STATUSES.includes(row.orderStatus)) entry.openOrderCount += count;
-    if (row.orderStatus === 'DELIVERED' && (row.paymentStatus as PaymentStatus) === 'PENDING') entry.cashPendingPaise += sum;
+    if (row.orderStatus === 'DELIVERED' && (row.paymentStatus as PaymentStatus) === 'PENDING') entry.cashPendingPaise += sum - (row._sum.amountPaidPaise ?? 0);
     if (row._max.createdAt && (!entry.lastOrderAt || row._max.createdAt > entry.lastOrderAt)) entry.lastOrderAt = row._max.createdAt;
     if (row._min.createdAt && (!entry.firstOrderAt || row._min.createdAt < entry.firstOrderAt)) entry.firstOrderAt = row._min.createdAt;
     stats.set(row.customerId, entry);

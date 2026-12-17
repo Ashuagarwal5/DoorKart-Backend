@@ -349,10 +349,15 @@ async function cancelAuthorizedOrder(order: OrderWithRelations): Promise<PublicO
       allowedFrom: ['PLACED'],
       to: 'CANCELLED',
       extras: { cancelledAt: new Date() },
+      requirePaymentPending: true,
       reject: (current) =>
-        conflict('ORDER_CANNOT_BE_CANCELLED', 'This order can no longer be cancelled.', {
-          orderStatus: current?.orderStatus,
-        }),
+        current?.orderStatus === 'PLACED' && current.amountPaidPaise > 0
+          ? conflict('ORDER_CANNOT_BE_CANCELLED', 'A payment was already made for this order. Please contact the shop to cancel it.', {
+              orderStatus: current.orderStatus,
+            })
+          : conflict('ORDER_CANNOT_BE_CANCELLED', 'This order can no longer be cancelled.', {
+              orderStatus: current?.orderStatus,
+            }),
     });
 
     await releaseReservations(tx, order.id, order.items);
