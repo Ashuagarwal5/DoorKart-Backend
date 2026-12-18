@@ -2,10 +2,18 @@ import { z } from 'zod';
 
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_PAGE_SIZE = 25;
+/**
+ * The highest page number any list accepts. Far beyond any real use (a million rows at 100 a page), it
+ * turns an absurd page number into a clear 400 instead of a slow scan or a database error.
+ */
+export const MAX_PAGE = 10_000;
 
-/** `page` and `limit` for any paginated admin list. The limit is capped at 100. */
+/** A page number from the query string: 1 to MAX_PAGE. */
+export const pageNumber = z.coerce.number().int().min(1).max(MAX_PAGE).default(1);
+
+/** `page` and `limit` for any paginated list. The limit is capped at 100, the page at 10,000. */
 export const paginationQuery = {
-  page: z.coerce.number().int().min(1).default(1),
+  page: pageNumber,
   limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
 };
 

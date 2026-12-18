@@ -9,6 +9,7 @@ import { prisma } from '../../../lib/prisma.js';
 import { getAdmin, requireAdmin } from '../../../middleware/admin-auth.js';
 import { PostgresRateLimitStore } from '../../../lib/rate-limit-store.js';
 import { recordSecurityEvent } from '../../security/audit.service.js';
+import { STAFF_LOGIN_EMAIL_LIMITER, staffLoginEmailIdentifier } from './login-lockout.js';
 import { passwordCheckLimiter } from './password-limits.js';
 import { hashPassword, validateNewPassword, verifyAgainstDummy, verifyPassword } from './password.js';
 import {
@@ -56,7 +57,7 @@ export type LoginLimiters = { address: RequestHandler; account: RequestHandler; 
 
 const loginEmail = (req: Request) => {
   const email: unknown = (req.body as { email?: unknown } | undefined)?.email;
-  return typeof email === 'string' ? normalizeEmail(email).slice(0, 254) : '';
+  return typeof email === 'string' ? staffLoginEmailIdentifier(email) : '';
 };
 
 /** Audits the first refused sign-in of a window, only for an email that belongs to a staff account. */
@@ -100,7 +101,7 @@ export function createLoginLimiters(loginRateLimit: LoginRateLimit): LoginLimite
     ...loginLimiterOptions,
     windowMs: loginRateLimit.perEmailWindowMs ?? 60 * 60 * 1000,
     limit: loginRateLimit.perEmailLimit ?? 30,
-    store: new PostgresRateLimitStore('staff-login:email'),
+    store: new PostgresRateLimitStore(STAFF_LOGIN_EMAIL_LIMITER),
     keyGenerator: (req) => loginEmail(req),
     handler: ((req, _res, next) => {
       auditLockout(req).then(
@@ -196,7 +197,7 @@ export function createAdminAuthRouter(loginRateLimit: LoginRateLimit, limiters: 
     });
     await revokeOtherSessions(id, sessionId);
 
-    console.log(`[admin] ${admin.email} changed their password`);
+    console.log(`[admin] ${id} changed their password`);
     sendSuccess(res, { changed: true });
   });
 

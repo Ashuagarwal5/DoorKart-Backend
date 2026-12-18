@@ -131,11 +131,11 @@ const providerBody = z.strictObject({
 adminNotificationsRouter.use('/provider', requireRole('SUPER_ADMIN'));
 adminNotificationsRouter.get('/provider', async (_req, res) => sendSuccess(res, await getProviderConfigView()));
 adminNotificationsRouter.put('/provider/credentials', async (req, res) => {
-  sendSuccess(res, await replaceCredentials(providerBody.parse(req.body), getAdmin(res).id));
+  sendSuccess(res, await replaceCredentials(providerBody.parse(req.body), getAdmin(res), req));
 });
 adminNotificationsRouter.patch('/provider', async (req, res) => {
   const { isEnabled } = enabledBody.parse(req.body);
-  sendSuccess(res, await setProviderEnabled(isEnabled, getAdmin(res).id));
+  sendSuccess(res, await setProviderEnabled(isEnabled, getAdmin(res), req));
 });
 adminNotificationsRouter.post('/provider/test', testLimiter, async (_req, res) => {
   sendSuccess(res, await testConnection());

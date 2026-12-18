@@ -1,5 +1,6 @@
 import type { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../lib/prisma.js';
+import { describeError, redact } from '../../lib/safe-log.js';
 import { readSettings, shopInfo } from '../settings/settings.service.js';
 import type { NotificationContext } from './context.js';
 import { getEvent } from './events.js';
@@ -29,9 +30,12 @@ export function backoffSeconds(attempt: number): number {
 }
 
 const later = (seconds: number) => new Date(Date.now() + seconds * 1000);
-/** Short and plain ASCII, so storing an error message can never itself fail on an encoding. */
+/**
+ * Short and plain ASCII, so storing an error message can never itself fail on an encoding. Masked
+ * (see safe-log), because it is stored on the notification and logged.
+ */
 const shorten = (value: unknown) =>
-  String(value instanceof Error ? value.message : value)
+  (value instanceof Error ? describeError(value, { stack: false }) : redact(String(value), 300))
     .replace(/[^ -~]/g, '?')
     .slice(0, 300);
 

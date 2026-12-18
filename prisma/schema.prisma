@@ -199,8 +199,9 @@ model Order {
   // clientRequestId is only accepted when its fingerprint matches, so one id can never
   // stand for two different purchases. Null only for orders created before this existed.
   requestFingerprint String?
-  // Opaque secret returned once to the customer; required to read or cancel the order.
-  trackingToken      String
+  // SHA-256 (hex) of the opaque secret returned once to the customer; the secret is required to read or
+  // cancel the order through its tracking link. The secret itself is never stored.
+  trackingTokenHash  String
   customerId         String
   // Only new purchases made with a verified account session are linked. No guest backfill.
   accountId          String?
@@ -455,8 +456,10 @@ model OrderStatusHistory {
   orderId     String
   status      OrderStatus
   note        String?
-  // The admin who made the change; null for changes made by the customer or on placing.
+  // The admin who made the change; null for changes made by the customer, on placing, or automatically.
   adminUserId String?
+  // Made by the server itself, not by a person: an unconfirmed order cancelled after the shop's time limit.
+  isAutomatic Boolean     @default(false)
   createdAt   DateTime    @default(now())
 
   order     Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
@@ -1005,6 +1008,9 @@ enum SecurityAuditAction {
   OWN_PASSWORD_CHANGED
   REAUTH_FAILED
   STAFF_LOGIN_LOCKED
+  STAFF_LOGIN_UNLOCKED
+  SETTINGS_CHANGED
+  NOTIFICATION_PROVIDER_CHANGED
 }
 
 /**

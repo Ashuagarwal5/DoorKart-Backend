@@ -16,15 +16,14 @@ beforeEach(async () => {
 const pencil = () => [{ productId: fixtures.products.pencil.id, quantity: 1 }];
 
 describe('cancelledBy and returnSummary (pure)', () => {
-  it('tells customer, shop and rejected apart', () => {
+  it('tells customer, shop, rejected and expired apart', () => {
+    const entry = (status: string, adminUserId: string | null, isAutomatic = false) => ({ status, adminUserId, isAutomatic });
     expect(cancelledBy('PLACED', [])).toBeNull();
-    expect(cancelledBy('CANCELLED', [{ status: 'PLACED', adminUserId: null }, { status: 'CANCELLED', adminUserId: null }])).toBe('CUSTOMER');
-    expect(cancelledBy('CANCELLED', [{ status: 'PLACED', adminUserId: null }, { status: 'CANCELLED', adminUserId: 'a' }])).toBe('REJECTED');
-    expect(
-      cancelledBy('CANCELLED', [
-        { status: 'PLACED', adminUserId: null }, { status: 'CONFIRMED', adminUserId: 'a' }, { status: 'CANCELLED', adminUserId: 'a' },
-      ])
-    ).toBe('SHOP');
+    expect(cancelledBy('CANCELLED', [entry('PLACED', null), entry('CANCELLED', null)])).toBe('CUSTOMER');
+    expect(cancelledBy('CANCELLED', [entry('PLACED', null), entry('CANCELLED', 'a')])).toBe('REJECTED');
+    expect(cancelledBy('CANCELLED', [entry('PLACED', null), entry('CONFIRMED', 'a'), entry('CANCELLED', 'a')])).toBe('SHOP');
+    // An automatic entry has no admin either, but it is never the customer's doing.
+    expect(cancelledBy('CANCELLED', [entry('PLACED', null), entry('CANCELLED', null, true)])).toBe('EXPIRED');
   });
 
   it('summarises cases with what needs the shop first', () => {

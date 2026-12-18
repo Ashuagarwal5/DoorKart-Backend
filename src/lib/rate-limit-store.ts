@@ -5,6 +5,7 @@ import type { IncrementResponse, Options, Store } from 'express-rate-limit';
 import { env } from '../config/env.js';
 import { AppError } from './errors.js';
 import { prisma } from './prisma.js';
+import { describeError } from './safe-log.js';
 import { derivedKey, isSecretsKeyConfigured } from './secrets.js';
 
 /**
@@ -66,7 +67,7 @@ export class PostgresRateLimitStore implements Store {
       if (!row) throw new Error('rate limit upsert returned no row');
       return { totalHits: Number(row.hits), resetTime: row.resetAt };
     } catch (error) {
-      console.error('[rate-limit] store unavailable:', error instanceof Error ? error.message.split('\n')[0] : 'unknown');
+      console.error(`[rate-limit] store unavailable: ${describeError(error, { stack: false })}`);
       throw unavailable();
     }
   }
@@ -80,7 +81,7 @@ export class PostgresRateLimitStore implements Store {
         WHERE "key" = ${id} AND "resetAt" > (now() AT TIME ZONE 'UTC')`;
     } catch (error) {
       // Failing to forget a success only makes the limit stricter, never looser; still reported.
-      console.error('[rate-limit] could not record a success:', error instanceof Error ? error.message.split('\n')[0] : 'unknown');
+      console.error(`[rate-limit] could not record a success: ${describeError(error, { stack: false })}`);
     }
   }
 

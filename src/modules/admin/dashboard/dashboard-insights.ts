@@ -23,7 +23,7 @@ export async function getInsights(from: Date) {
       where: { createdAt: { gte: from } },
       select: {
         id: true, orderStatus: true, grandTotalPaise: true, area: true, customerId: true, customerName: true,
-        statusHistory: { select: { status: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
+        statusHistory: { select: { status: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } },
         items: { select: { lineTotalPaise: true, product: { select: { category: { select: { id: true, name: true } } } } } },
       },
     }),
@@ -36,7 +36,7 @@ export async function getInsights(from: Date) {
     `,
   ]);
 
-  const cancellations = { total: 0, byCustomer: 0, byShop: 0, rejected: 0, failed: 0 };
+  const cancellations = { total: 0, byCustomer: 0, byShop: 0, rejected: 0, expired: 0, failed: 0 };
   const areas = new Map<string, Ranked>();
   const categories = new Map<string, Ranked>();
   const customers = new Map<string, Ranked>();
@@ -53,6 +53,7 @@ export async function getInsights(from: Date) {
       const who = cancelledBy(order.orderStatus, order.statusHistory);
       if (who === 'CUSTOMER') cancellations.byCustomer += 1;
       else if (who === 'REJECTED') cancellations.rejected += 1;
+      else if (who === 'EXPIRED') cancellations.expired += 1;
       else cancellations.byShop += 1;
       continue;
     }

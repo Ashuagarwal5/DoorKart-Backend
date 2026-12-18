@@ -220,6 +220,8 @@ function download(o: { tag: string; summary: string; parameters: Json[]; filenam
 
 const ORDER_NUMBER = 'DK-20261104-0001';
 const TRACKING_TOKEN = 'k3Jx9vQ2mW7nB5tR8yD1fH4pL6sZ0aCe';
+const TRACKING_LIMIT_NOTE =
+  'Failed attempts (unknown order number or wrong token) are limited to 30 per 15 minutes per address, counted across restarts and servers; then `429 TOO_MANY_REQUESTS`. Successful requests are not counted.';
 const PRODUCT_ID = 'clx9p2k4a0001abcd1234product';
 const CATEGORY_ID = 'clx9c2k4a0001abcd1234categ';
 const AREA_ID = 'clx9a2k4a0001abcd1234area0';
@@ -509,7 +511,7 @@ const schemas: Record<string, Json> = {
     },
   },
   PlacedOrder: {
-    allOf: [ref('Order'), { type: 'object', required: ['trackingToken'], properties: { trackingToken: str({ description: `Shown once. Send it in the ${TRACKING_TOKEN_HEADER} header to read or cancel this order without signing in.` }) } }],
+    allOf: [ref('Order'), { type: 'object', required: ['trackingToken'], properties: { trackingToken: str({ description: `Shown once; the server keeps only its hash. Send it in the ${TRACKING_TOKEN_HEADER} header to read or cancel this order without signing in.` }) } }],
   },
   AccountProfile: {
     type: 'object',
@@ -743,6 +745,7 @@ const paths: Record<string, Record<string, Json>> = {
       description: 'Categories come from the database, never a fixed list. `parentId` is set for subcategories (one level deep).',
       data: { type: 'array', items: ref('Category') },
       example: [{ id: CATEGORY_ID, name: 'Stationery', slug: 'stationery', description: null, imageUrl: null, displayOrder: 1, parentId: null }],
+      errors: [429],
     }),
   },
   '/brands': {
@@ -750,6 +753,7 @@ const paths: Record<string, Record<string, Json>> = {
       tag: 'Catalog', summary: 'List brands', security: 'none',
       description: 'Distinct brand names of products customers can see, for a brand filter.',
       data: { type: 'array', items: { type: 'string' } }, example: ['Camlin', 'Classmate'],
+      errors: [429],
     }),
   },
   '/products': {
@@ -760,7 +764,7 @@ const paths: Record<string, Record<string, Json>> = {
         page: 1, limit: 20, category: 'stationery', search: 'notebook', sort: 'price_asc', inStock: 'true', minPrice: 5000, maxPrice: 50000,
       }),
       data: page(ref('Product')), example: { items: [exampleProduct], pagination: examplePagination },
-      errors: [400],
+      errors: [400, 429],
     }),
   },
   '/products/{identifier}': {
@@ -768,7 +772,7 @@ const paths: Record<string, Record<string, Json>> = {
       tag: 'Catalog', summary: 'Get one product', security: 'none',
       parameters: [pathParam('identifier', 'Product slug (preferred) or id', 'classmate-notebook-a4-180-pages')],
       data: ref('Product'), example: exampleProduct,
-      errors: [400, [404, 'PRODUCT_NOT_FOUND', 'This product does not exist or is no longer available.']],
+      errors: [400, [404, 'PRODUCT_NOT_FOUND', 'This product does not exist or is no longer available.'], 429],
     }),
   },
   '/shop': {
@@ -777,6 +781,7 @@ const paths: Record<string, Record<string, Json>> = {
       description: 'The shop\'s public contact details, edited in the admin panel under Settings.',
       data: { type: 'object', additionalProperties: true },
       example: { name: 'DoorKart', phone: '+919876543210', email: 'support@doorkart.in', address: '12, Gandhi Nagar, Pune' },
+      errors: [429],
     }),
   },
   '/delivery-areas': {
@@ -784,6 +789,7 @@ const paths: Record<string, Record<string, Json>> = {
       tag: 'Catalog', summary: 'List active delivery areas', security: 'none',
       description: 'Used at checkout to pick an area. The server recomputes the delivery charge from its own data when the order is placed.',
       data: { type: 'array', items: ref('DeliveryArea') }, example: [exampleDeliveryArea],
+      errors: [429],
     }),
   },
 
@@ -961,6 +967,10 @@ const paths: Record<string, Record<string, Json>> = {
         'Stock is reserved when the order is placed and released if it is cancelled.',
         '',
         '`clientRequestId` makes the call safe to retry: sending the same id and the same body again returns **200** with the original order and an `Idempotent-Replayed: true` header instead of creating a second order. The same id with a different body is `IDEMPOTENCY_CONFLICT`.',
+        '',
+        'The server keeps only a hash of `trackingToken`, so a retry cannot repeat it: a 200 replay carries a **new** token, which replaces the earlier one.',
+        '',
+        'An order still waiting for confirmation is cancelled automatically after the time set in the admin panel (48 hours unless changed), unless any payment was recorded for it.',
       ].join('\n'),
       body: jsonBody('POST /orders', createOrderBodySchema, {
         single: {
@@ -1003,18 +1013,19 @@ const paths: Record<string, Record<string, Json>> = {
   '/orders/{orderNumber}': {
     get: operation({
       tag: 'Orders', summary: 'Track an order with its tracking token', security: 'tracking',
-      description: 'For a customer who has the token from order creation. Signed-in customers can use `GET /account/orders/{orderNumber}` instead.',
+      description: `For a customer who has the token from order creation. Signed-in customers can use \`GET /account/orders/{orderNumber}\` instead. ${TRACKING_LIMIT_NOTE}`,
       parameters: [orderNumberParam, trackingHeader],
       data: ref('Order'), example: examplePublicOrder,
-      errors: [400, [401, 'INVALID_TRACKING_TOKEN', `Send the order's tracking token in the ${TRACKING_TOKEN_HEADER} header.`], 404],
+      errors: [400, [401, 'INVALID_TRACKING_TOKEN', `Send the order's tracking token in the ${TRACKING_TOKEN_HEADER} header.`], 404, 429],
     }),
   },
   '/orders/{orderNumber}/cancel': {
     post: operation({
       tag: 'Orders', summary: 'Cancel an order with its tracking token', security: 'tracking',
+      description: TRACKING_LIMIT_NOTE,
       parameters: [orderNumberParam, trackingHeader],
       data: ref('Order'), example: { ...examplePublicOrder, orderStatus: 'CANCELLED', cancelledAt: NOW },
-      errors: [400, [401, 'INVALID_TRACKING_TOKEN', `Send the order's tracking token in the ${TRACKING_TOKEN_HEADER} header.`], 404, [409, 'ORDER_CANNOT_BE_CANCELLED', 'This order can no longer be cancelled.']],
+      errors: [400, [401, 'INVALID_TRACKING_TOKEN', `Send the order's tracking token in the ${TRACKING_TOKEN_HEADER} header.`], 404, [409, 'ORDER_CANNOT_BE_CANCELLED', 'This order can no longer be cancelled.'], 429],
     }),
   },
 
@@ -1555,6 +1566,8 @@ export function buildOpenApiDocument(): Json {
         '- **Money is integer paise** (₹105.00 = `10500`). Never floats.',
         '- The server is the source of truth for prices, delivery charge, totals and stock. Values sent by the client for those are rejected.',
         '- Request bodies are strict: unknown fields return `400 VALIDATION_ERROR`.',
+        '- Unexpected errors answer `500 INTERNAL_ERROR` with `details.reference`, a short code that is also on the server\'s log line. Logs never hold the raw error: messages are masked so they carry no customer data or credentials.',
+        '- The public catalogue (categories, brands, products, reviews, shop, delivery areas) is limited per address (default 300 requests a minute, `429 TOO_MANY_REQUESTS` beyond it). Page numbers go up to 10,000.',
         '- Order status and payment status are independent. Orders are cash on delivery; the shop can also record advance and part payments (Cash, UPI, bank transfer, card), with no payment gateway.',
         '',
         '**Authentication**',

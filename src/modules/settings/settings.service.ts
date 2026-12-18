@@ -1,5 +1,5 @@
 import { AppError } from '../../lib/errors.js';
-import { prisma } from '../../lib/prisma.js';
+import { prisma, type TransactionClient } from '../../lib/prisma.js';
 import { decryptSecret, encryptSecret } from '../../lib/secrets.js';
 import {
   getDefinition,
@@ -109,15 +109,32 @@ function validate(definition: SettingDefinition, raw: string): string {
   return value;
 }
 
+/** Internal row: when automatic cancellation last started counting (see autoCancelConfig). Not in the registry. */
+export const AUTO_CANCEL_SINCE_KEY = 'orders.autoCancelSince';
+
+/**
+ * One setting that really changed, for the audit log and the server log. Values are included only for
+ * on/off and number settings; text could be personal (an email address) and secrets are never read back.
+ */
+export type SettingChange = {
+  key: string;
+  secret: boolean;
+  cleared: boolean;
+  from?: string;
+  to?: string;
+};
+
 /**
  * Saves changes from the admin panel. A key left out is unchanged. A string saves that value
  * (a secret is encrypted first), and null removes the saved value so the default applies.
- * Which keys changed is returned so the caller can log it, never the values.
+ * What actually changed is returned (see SettingChange): never a secret, never a text value.
  */
 export async function updateSettings(
   changes: Record<string, string | null>,
-  adminId: string
-): Promise<string[]> {
+  adminId: string,
+  /** Runs inside the same transaction when anything changed, so an audit entry commits with the change. */
+  onChanged?: (tx: TransactionClient, changed: SettingChange[]) => Promise<void>
+): Promise<SettingChange[]> {
   const operations: { key: string; definition: SettingDefinition; value: string | null }[] = [];
 
   for (const [key, value] of Object.entries(changes)) {
@@ -134,22 +151,50 @@ export async function updateSettings(
     }
   }
 
-  await prisma.$transaction(
-    operations.map((operation) => {
-      if (operation.value === null) {
-        return prisma.setting.deleteMany({ where: { key: operation.key } });
-      }
+  return prisma.$transaction(async (tx) => {
+    const before = new Map(
+      (await tx.setting.findMany({ where: { key: { in: operations.map((operation) => operation.key) } } })).map((row) => [row.key, row.value])
+    );
+    const changed: SettingChange[] = [];
+    for (const operation of operations) {
       const isSecret = operation.definition.secret === true;
-      const stored = isSecret ? encryptSecret(operation.value) : operation.value;
-      return prisma.setting.upsert({
-        where: { key: operation.key },
-        create: { key: operation.key, value: stored, isSecret, updatedByAdminId: adminId },
-        update: { value: stored, isSecret, updatedByAdminId: adminId },
+      const previous = before.get(operation.key);
+      if (operation.value === null) {
+        await tx.setting.deleteMany({ where: { key: operation.key } });
+      } else {
+        const stored = isSecret ? encryptSecret(operation.value) : operation.value;
+        await tx.setting.upsert({
+          where: { key: operation.key },
+          create: { key: operation.key, value: stored, isSecret, updatedByAdminId: adminId },
+          update: { value: stored, isSecret, updatedByAdminId: adminId },
+        });
+      }
+      // A secret cannot be compared (it is stored encrypted), so saving one always counts as a change.
+      const effectiveBefore = previous ?? operation.definition.defaultValue ?? '';
+      const effectiveAfter = operation.value ?? operation.definition.defaultValue ?? '';
+      const isChange = isSecret ? operation.value !== null || previous !== undefined : effectiveBefore !== effectiveAfter;
+      if (!isChange) continue;
+      const showValues = !isSecret && (operation.definition.type === 'boolean' || operation.definition.type === 'number');
+      changed.push({
+        key: operation.key,
+        secret: isSecret,
+        cleared: operation.value === null,
+        ...(showValues ? { from: effectiveBefore, to: effectiveAfter } : {}),
       });
-    })
-  );
-
-  return operations.map((operation) => operation.key);
+    }
+    // Switching automatic cancellation on, or changing its time, restarts its clock: nothing that is
+    // already waiting is cancelled before it has had the full time under the new setting.
+    if (changed.some((change) => change.key.startsWith('orders.autoCancel'))) {
+      const now = new Date().toISOString();
+      await tx.setting.upsert({
+        where: { key: AUTO_CANCEL_SINCE_KEY },
+        create: { key: AUTO_CANCEL_SINCE_KEY, value: now, isSecret: false, updatedByAdminId: adminId },
+        update: { value: now, updatedByAdminId: adminId },
+      });
+    }
+    if (changed.length > 0 && onChanged) await onChanged(tx, changed);
+    return changed;
+  });
 }
 
 // ---- Typed readers used by the rest of the server -----------------------------------------
@@ -238,6 +283,24 @@ export function shopInfo(settings: SettingsReader): ShopInfo {
     hours: text('shop.hours'),
     privacyPolicyUrl: text('shop.privacyPolicyUrl'),
     termsUrl: text('shop.termsUrl'),
+  };
+}
+
+export type AutoCancelConfig = {
+  enabled: boolean;
+  hours: number;
+  /** Orders become eligible only once this much time has also passed since this moment (null: no such limit). */
+  since: Date | null;
+};
+
+/** Automatic cancellation of unconfirmed orders: on, after 48 hours, unless the shop changed it. */
+export function autoCancelConfig(settings: SettingsReader): AutoCancelConfig {
+  const hours = Number(settings.text('orders.autoCancelHours'));
+  const since = new Date(settings.text(AUTO_CANCEL_SINCE_KEY));
+  return {
+    enabled: settings.text('orders.autoCancelEnabled') !== 'false',
+    hours: Number.isInteger(hours) && hours >= 6 && hours <= 720 ? hours : 48,
+    since: Number.isNaN(since.getTime()) ? null : since,
   };
 }
 

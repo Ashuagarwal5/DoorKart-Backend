@@ -271,7 +271,13 @@ describe('order idempotency', () => {
     expect(second.status).toBe(200);
     expect(second.headers['idempotent-replayed']).toBe('true');
     expect(second.body.data.orderNumber).toBe(first.body.data.orderNumber);
-    expect(second.body.data.trackingToken).toBe(first.body.data.trackingToken);
+    // Only the token's hash is stored, so a replay cannot repeat it: it carries a fresh token, which
+    // replaces the first one (only the same account sending the same purchase gets here).
+    expect(second.body.data.trackingToken).toMatch(/^[A-Za-z0-9_-]{32}$/);
+    expect(second.body.data.trackingToken).not.toBe(first.body.data.trackingToken);
+    const track = (token: string) => request(app).get(`/api/v1/orders/${first.body.data.orderNumber}`).set(TOKEN_HEADER, token);
+    expect((await track(second.body.data.trackingToken)).status).toBe(200);
+    expect((await track(first.body.data.trackingToken)).status).toBe(403);
 
     expect(await prisma.order.count()).toBe(1);
     expect((await getStock(fixtures.products.notebook.id)).reservedQuantity).toBe(1);

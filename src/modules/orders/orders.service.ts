@@ -8,7 +8,7 @@ import { prisma, type TransactionClient } from '../../lib/prisma.js';
 import { emitOrderStatusEvent } from '../notifications/emitters.js';
 import { createRequestFingerprint } from './fingerprint.js';
 import { addStatusHistory, claimStatusChange, releaseReservations } from './order-lifecycle.js';
-import { generateTrackingToken, issueOrderNumber, isSameToken } from './order-number.js';
+import { generateTrackingToken, hashTrackingToken, issueOrderNumber, matchesTrackingToken } from './order-number.js';
 import type { CreateOrderInput } from './orders.schemas.js';
 
 /**
@@ -74,11 +74,14 @@ function toPublicOrder(order: OrderWithRelations) {
 
 export type PublicOrder = ReturnType<typeof toPublicOrder>;
 
-/** Returned only by order creation: the one moment the customer is given their token. */
+/**
+ * Returned only by order creation: the one moment the customer is given their token. The database keeps
+ * only its hash (see hashTrackingToken), so the token exists in plain form only in this response.
+ */
 export type PlacedOrder = PublicOrder & { trackingToken: string };
 
-function toPlacedOrder(order: OrderWithRelations): PlacedOrder {
-  return { ...toPublicOrder(order), trackingToken: order.trackingToken };
+function toPlacedOrder(order: OrderWithRelations, trackingToken: string): PlacedOrder {
+  return { ...toPublicOrder(order), trackingToken };
 }
 
 /**
@@ -143,7 +146,8 @@ async function placeOrder(
   input: CreateOrderInput,
   requestFingerprint: string,
   now: Date,
-  accountId: string
+  accountId: string,
+  trackingToken: string
 ): Promise<OrderWithRelations> {
   // Serializes this account's orders, so parallel requests cannot all pass the count.
   await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${accountId} FOR UPDATE`;
@@ -216,7 +220,7 @@ async function placeOrder(
       orderNumber: await issueOrderNumber(tx, now),
       clientRequestId: input.clientRequestId,
       requestFingerprint,
-      trackingToken: generateTrackingToken(),
+      trackingTokenHash: hashTrackingToken(trackingToken),
       customerId: customer.id,
       accountId,
       customerName: input.customer.fullName,
@@ -267,14 +271,24 @@ function findOrderByClientRequestId(clientRequestId: string) {
  * A missing fingerprint (an order created before fingerprints existed) can never be
  * confirmed, so it never matches.
  */
-function replayOf(existing: OrderWithRelations, fingerprint: string, accountId: string | null): PlacedOrder {
+/**
+ * Answers a retried request with the order it already created. The original token is stored only as a
+ * hash, so it cannot be sent again: the retry is given a fresh token, which replaces the old one. Only
+ * the same account sending the same purchase gets here, and it retries because the first answer never
+ * reached it, so nobody else holds a token that stops working. (The app keeps no token for account
+ * orders at all; it reads them through the account.)
+ */
+async function replayOf(existing: OrderWithRelations, fingerprint: string, accountId: string | null): Promise<PlacedOrder> {
   if (existing.requestFingerprint !== fingerprint || existing.accountId !== accountId) {
     throw conflict(
       'IDEMPOTENCY_CONFLICT',
       'This request id was already used for a different order. Start a new order to continue.'
     );
   }
-  return toPlacedOrder(existing);
+  const trackingToken = generateTrackingToken();
+  // Only the hash column changes: the order itself (and its updatedAt) is untouched by a retry.
+  await prisma.$executeRaw`UPDATE "Order" SET "trackingTokenHash" = ${hashTrackingToken(trackingToken)} WHERE "id" = ${existing.id}`;
+  return toPlacedOrder(existing, trackingToken);
 }
 
 /**
@@ -292,19 +306,20 @@ export async function createOrder(
 
   const existing = await findOrderByClientRequestId(input.clientRequestId);
   if (existing) {
-    return { order: replayOf(existing, fingerprint, accountId), created: false };
+    return { order: await replayOf(existing, fingerprint, accountId), created: false };
   }
 
   try {
-    const order = await prisma.$transaction((tx) => placeOrder(tx, input, fingerprint, new Date(), accountId));
-    return { order: toPlacedOrder(order), created: true };
+    const trackingToken = generateTrackingToken();
+    const order = await prisma.$transaction((tx) => placeOrder(tx, input, fingerprint, new Date(), accountId, trackingToken));
+    return { order: toPlacedOrder(order, trackingToken), created: true };
   } catch (error) {
     // Two copies of the same request can run at once. The loser fails, either on the
     // unique clientRequestId or because the winner just reserved the stock. If it carries
     // the same purchase it answers with the winner's order; if not, it is a conflict.
     const winner = await findOrderByClientRequestId(input.clientRequestId);
     if (winner) {
-      return { order: replayOf(winner, fingerprint, accountId), created: false };
+      return { order: await replayOf(winner, fingerprint, accountId), created: false };
     }
     throw error;
   }
@@ -319,7 +334,7 @@ async function findAuthorizedOrder(
   if (!order) {
     throw notFound('ORDER_NOT_FOUND', 'This order does not exist.');
   }
-  if (!isSameToken(trackingToken, order.trackingToken)) {
+  if (!matchesTrackingToken(trackingToken, order.trackingTokenHash)) {
     throw new AppError(403, 'INVALID_TRACKING_TOKEN', 'The tracking token is not valid for this order.');
   }
   return order;

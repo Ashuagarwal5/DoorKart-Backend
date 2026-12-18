@@ -3,10 +3,12 @@ import { describeEnvironment, env } from './config/env.js';
 import { prisma } from './lib/prisma.js';
 import { startNotificationWorker, stopNotificationWorker } from './modules/notifications/dispatcher.js';
 import { startSecurityMaintenance, stopSecurityMaintenance } from './modules/security/maintenance.js';
+import { startAutoCancel, stopAutoCancel } from './modules/orders/auto-cancel.js';
+import { describeError } from './lib/safe-log.js';
 
 console.log(`[config] ${describeEnvironment()}`);
 if (!env.isProduction) {
-  console.warn('[config] DEVELOPMENT MODE: not for a real shop (any website may call the API, errors show internals, cookies are not HTTPS-only).');
+  console.warn('[config] DEVELOPMENT MODE: not for a real shop (any website may call the API, errors show a masked summary, cookies are not HTTPS-only).');
 }
 
 const server = createApp().listen(env.port, () => {
@@ -23,9 +25,11 @@ server.headersTimeout = 66_000;
 startNotificationWorker();
 // Sweeps expired rate-limit counters and audit entries past their retention.
 startSecurityMaintenance();
+// Cancels unconfirmed orders after the time set in Settings; safe with several instances.
+startAutoCancel();
 
 server.on('error', (error) => {
-  console.error('The API server could not start', error);
+  console.error(`The API server could not start: ${describeError(error)}`);
   process.exit(1);
 });
 
@@ -41,6 +45,7 @@ function shutdown(signal: string): void {
 
   stopNotificationWorker();
   stopSecurityMaintenance();
+  stopAutoCancel();
 
   server.close(async () => {
     await prisma.$disconnect();

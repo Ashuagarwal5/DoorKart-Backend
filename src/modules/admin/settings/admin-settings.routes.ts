@@ -5,8 +5,9 @@ import { sendSuccess } from '../../../lib/http.js';
 import { normalizeEmail } from '../../../lib/email.js';
 import { isSecretsKeyConfigured } from '../../../lib/secrets.js';
 import { getAdmin, requireRole } from '../../../middleware/admin-auth.js';
+import { recordSecurityEvent } from '../../security/audit.service.js';
 import { sendMail } from '../../settings/mailer.js';
-import { getSettingsView, updateSettings } from '../../settings/settings.service.js';
+import { getSettingsView, type SettingChange, updateSettings } from '../../settings/settings.service.js';
 
 export const adminSettingsRouter = Router();
 
@@ -22,12 +23,32 @@ const updateBodySchema = z.strictObject({
   changes: z.record(z.string().min(1).max(100), z.string().max(500).nullable()),
 });
 
+/**
+ * The audit entry's details: which settings changed and, for on/off and number settings only, from what to
+ * what. A secret is named with "(secret)" and never has a value; text settings never show theirs either.
+ */
+export function settingsAuditDetails(changed: SettingChange[]): Record<string, string> {
+  const label = (change: SettingChange) => `${change.key}${change.secret ? ' (secret)' : ''}`;
+  const set = changed.filter((change) => !change.cleared).map(label);
+  const cleared = changed.filter((change) => change.cleared).map(label);
+  const values = changed
+    .filter((change) => change.from !== undefined && change.to !== undefined)
+    .map((change) => `${change.key}: ${change.from} → ${change.to}`);
+  return {
+    ...(set.length ? { settings: set.join(', ') } : {}),
+    ...(cleared.length ? { cleared: cleared.join(', ') } : {}),
+    ...(values.length ? { values: values.join('; ') } : {}),
+  };
+}
+
 adminSettingsRouter.patch('/', async (req, res) => {
   const { changes } = updateBodySchema.parse(req.body);
   const admin = getAdmin(res);
-  const changed = await updateSettings(changes, admin.id);
+  const changed = await updateSettings(changes, admin.id, (tx, list) =>
+    recordSecurityEvent(tx, { action: 'SETTINGS_CHANGED', actor: admin, details: settingsAuditDetails(list), req })
+  );
   // Which settings changed, and who changed them. Never the values.
-  console.log(`[settings] ${admin.email} changed: ${changed.join(', ') || 'nothing'}`);
+  console.log(`[settings] ${admin.id} changed: ${changed.map((change) => change.key).join(', ') || 'nothing'}`);
   sendSuccess(res, await getSettingsView(isSecretsKeyConfigured()));
 });
 

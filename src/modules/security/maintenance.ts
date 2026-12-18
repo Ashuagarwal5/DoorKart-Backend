@@ -1,4 +1,5 @@
 import { sweepExpiredRateLimits } from '../../lib/rate-limit-store.js';
+import { describeError } from '../../lib/safe-log.js';
 import { sweepSecurityAudit } from './audit.service.js';
 
 /**
@@ -16,7 +17,7 @@ async function run(name: string, sweep: () => Promise<number>) {
     const removed = await sweep();
     if (removed > 0) console.log(`[security] ${name}: removed ${removed}`);
   } catch (error) {
-    console.error(`[security] ${name} failed:`, error instanceof Error ? error.message.split('\n')[0] : 'unknown');
+    console.error(`[security] ${name} failed: ${describeError(error, { stack: false })}`);
   }
 }
 

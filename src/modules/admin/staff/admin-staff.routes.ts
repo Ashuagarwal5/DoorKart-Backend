@@ -10,6 +10,8 @@ import { isUniqueViolation } from '../../../lib/prisma-errors.js';
 import { getAdmin, requireRole } from '../../../middleware/admin-auth.js';
 import type { Request } from 'express';
 
+import type { LoginRateLimit } from '../auth/admin-auth.routes.js';
+import { clearSignInLock, signInLocks } from '../auth/login-lockout.js';
 import { hashPassword, validateNewPassword, verifyPassword } from '../auth/password.js';
 import { passwordCheckLimiter } from '../auth/password-limits.js';
 import type { AdminContext } from '../auth/session.js';
@@ -34,6 +36,9 @@ adminStaffRouter.use((_req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });
+
+/** Per-email sign-in failures that lock an account (the same number createLoginLimiters uses). */
+const perEmailLimitOf = (loginRateLimit: LoginRateLimit) => loginRateLimit.perEmailLimit ?? 30;
 
 const staffSelect = {
   id: true,
@@ -69,6 +74,7 @@ const updateBodySchema = z
   .refine((value) => value.name !== undefined || value.role !== undefined || value.isActive !== undefined, 'Nothing to change.');
 
 const resetPasswordBodySchema = z.strictObject({ newPassword: passwordSchema, currentPassword: currentPasswordSchema.optional() });
+const unlockBodySchema = z.strictObject({ currentPassword: currentPasswordSchema.optional() });
 
 /**
  * Confirms the actor's own password. Missing: 400 REAUTH_REQUIRED. Wrong: audited, then 422 (not 401,
@@ -89,13 +95,58 @@ function assertStrongPassword(password: string): void {
   }
 }
 
-adminStaffRouter.get('/', async (_req, res) => {
-  const staff = await prisma.adminUser.findMany({
-    select: staffSelect,
-    orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
+/**
+ * The staff list and sign-in unlocks. They need the configured sign-in limit, so they live in a router made
+ * per app (mounted before adminStaffRouter, with the same super-admin rule and no-store header).
+ */
+export function createStaffAccessRouter(loginRateLimit: LoginRateLimit): Router {
+  const router = Router();
+  router.use(requireRole('SUPER_ADMIN'));
+  router.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
   });
-  sendSuccess(res, { items: staff });
-});
+  const limit = perEmailLimitOf(loginRateLimit);
+
+  /** Each account also says until when its sign-in is locked after too many failures (null when it is not). */
+  router.get('/', async (_req, res) => {
+    const staff = await prisma.adminUser.findMany({
+      select: staffSelect,
+      orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
+    });
+    const locks = await signInLocks(staff.map((member) => member.email), limit);
+    sendSuccess(res, {
+      items: staff.map((member) => ({ ...member, signInLockedUntil: locks.get(member.email)?.toISOString() ?? null })),
+    });
+  });
+
+  /**
+   * Ends a sign-in lockout early: forgets this account's failures counted per email (from any address).
+   * Super admins only, with their own password, and audited. Limits counted per address are left alone,
+   * so whoever was guessing is still held back from where they were guessing.
+   */
+  router.post('/:id/unlock-sign-in', passwordCheckLimiter, async (req, res) => {
+    const { id } = idParamsSchema.parse(req.params);
+    const { currentPassword } = unlockBodySchema.parse(req.body ?? {});
+    const actor = getAdmin(res);
+    await confirmActorPassword(actor, currentPassword, req);
+
+    const result = await prisma.$transaction(async (tx) => {
+      const target = await tx.adminUser.findUnique({ where: { id }, select: { id: true, name: true, email: true } });
+      if (!target) throw notFound('ADMIN_NOT_FOUND', 'This staff account does not exist.');
+      const cleared = await clearSignInLock(tx, target.email, limit);
+      await recordSecurityEvent(tx, {
+        action: 'STAFF_LOGIN_UNLOCKED', actor, target, details: { wasLocked: cleared.wasLocked, failedAttempts: cleared.failedAttempts }, req,
+      });
+      return cleared;
+    });
+
+    console.log(`[staff] ${actor.id} cleared sign-in failures for ${id}`);
+    sendSuccess(res, { unlocked: result.wasLocked, failedAttemptsCleared: result.failedAttempts });
+  });
+
+  return router;
+}
 
 adminStaffRouter.post('/', passwordCheckLimiter, async (req, res) => {
   const body = createBodySchema.parse(req.body);
@@ -121,7 +172,7 @@ adminStaffRouter.post('/', passwordCheckLimiter, async (req, res) => {
     throw isUniqueViolation(error, 'email') ? duplicate() : error;
   }
 
-  console.log(`[staff] ${actor.email} created ${created.role} account ${created.email}`);
+  console.log(`[staff] ${actor.id} created ${created.role} account ${created.id}`);
   sendSuccess(res, created, 201);
 });
 
@@ -200,7 +251,7 @@ adminStaffRouter.patch('/:id', passwordCheckLimiter, async (req, res) => {
     return after;
   });
 
-  console.log(`[staff] ${actor.email} updated ${updated.email}: ${Object.keys(body).join(', ')}`);
+  console.log(`[staff] ${actor.id} updated ${updated.id}: ${Object.keys(body).filter((key) => key !== 'currentPassword').join(', ')}`);
   sendSuccess(res, updated);
 });
 
@@ -225,6 +276,6 @@ adminStaffRouter.post('/:id/reset-password', passwordCheckLimiter, async (req, r
     await recordSecurityEvent(tx, { action: 'STAFF_PASSWORD_RESET', actor, target, details: { signedOut: true }, req });
   });
 
-  console.log(`[staff] ${actor.email} reset a password (${id})`);
+  console.log(`[staff] ${actor.id} reset a password (${id})`);
   sendSuccess(res, { reset: true });
 });

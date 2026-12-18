@@ -94,7 +94,7 @@ export async function getShopInsights(query: z.infer<typeof querySchema>, now: D
             components: { select: { productId: true } },
           },
         },
-        statusHistory: { select: { status: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
+        statusHistory: { select: { status: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } },
         returnCases: { where: { status: { not: 'REJECTED' } }, select: { items: { select: { quantity: true, orderItem: { select: { productId: true } } } } } },
       },
     }),
@@ -106,7 +106,7 @@ export async function getShopInsights(query: z.infer<typeof querySchema>, now: D
         orders: {
           select: {
             createdAt: true, orderStatus: true, grandTotalPaise: true,
-            statusHistory: { select: { status: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
+            statusHistory: { select: { status: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } },
             returnCases: { where: { status: { not: 'REJECTED' } }, select: { id: true } },
           },
         },

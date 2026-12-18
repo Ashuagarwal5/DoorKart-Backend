@@ -13,7 +13,8 @@ import type { AdminContext } from '../admin/auth/session.js';
  * edits outright, and deletions except by the retention sweep below (see the migration's triggers).
  *
  * Nothing secret is ever written: an entry has fixed fields (who, what, to whom, when, from where)
- * and `details` only ever carries roles and on/off flags. As a second guard, any detail key that looks
+ * and `details` only ever carries roles, on/off flags, counts, setting names and number or on/off
+ * setting values (never text settings, never secrets). As a second guard, any detail key that looks
  * like a credential is refused outright, so a future caller cannot log one by mistake.
  */
 
@@ -26,6 +27,9 @@ export const SECURITY_AUDIT_ACTIONS = [
   'OWN_PASSWORD_CHANGED',
   'REAUTH_FAILED',
   'STAFF_LOGIN_LOCKED',
+  'STAFF_LOGIN_UNLOCKED',
+  'SETTINGS_CHANGED',
+  'NOTIFICATION_PROVIDER_CHANGED',
 ] as const satisfies readonly SecurityAuditAction[];
 
 const FORBIDDEN_DETAIL = /pass|otp|code|token|secret|hash|key|cookie|session/i;

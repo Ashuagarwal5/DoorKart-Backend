@@ -1,6 +1,7 @@
 import type { OrderStatus } from '../../generated/prisma/client.js';
 import { cancelledBy } from '../../lib/order-cancel.js';
 import type { TransactionClient } from '../../lib/prisma.js';
+import { describeError } from '../../lib/safe-log.js';
 import { MAX_CONTEXT_ITEMS, type NotificationContext } from './context.js';
 import { EVENT_KEYS, type EventKey } from './events.js';
 import { enqueueNotificationEvent } from './outbox.js';
@@ -30,9 +31,8 @@ async function safely(label: string, work: () => Promise<void>): Promise<void> {
   try {
     await work();
   } catch (error) {
-    // Message only: the snapshot holds customer details.
-    const message = error instanceof Error ? error.message.slice(0, 200) : 'unknown error';
-    console.error(`[notifications] could not queue ${label}: ${message}`);
+    // Masked summary only: the snapshot holds customer details.
+    console.error(`[notifications] could not queue ${label}: ${describeError(error, { stack: false })}`);
   }
 }
 
@@ -115,7 +115,7 @@ function queueOrderHistoryEvent(tx: TransactionClient, orderId: string, status: 
     // The note and who cancelled come from the same history the customer's order page shows.
     const history = await tx.orderStatusHistory.findMany({
       where: { orderId },
-      select: { id: true, status: true, adminUserId: true, note: true },
+      select: { id: true, status: true, adminUserId: true, isAutomatic: true, note: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     });
     const context: NotificationContext = {

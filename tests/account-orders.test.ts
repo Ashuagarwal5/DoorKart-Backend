@@ -132,7 +132,9 @@ describe('account order ownership', () => {
     const anotherSession = await createAccountSession(owner.id, new Date());
     const replay = await place(anotherSession.token, body);
     expect(replay.status).toBe(200);
-    expect(replay.body.data).toEqual(first.body.data);
+    // The same order; only the tracking token is new (the server keeps only a hash, so it cannot repeat it).
+    expect({ ...replay.body.data, trackingToken: undefined }).toEqual({ ...first.body.data, trackingToken: undefined });
+    expect(replay.body.data.trackingToken).not.toBe(first.body.data.trackingToken);
     expect((await place(other.token, body)).body.error.code).toBe('IDEMPOTENCY_CONFLICT');
     expect((await request(app).post('/api/v1/orders').send(body)).status).toBe(401);
     expect(await prisma.order.count()).toBe(1);

@@ -54,7 +54,8 @@ function productSummary(context: NotificationContext): string | null {
   return items.length === 1 ? first : `${first} and ${items.length - 1} more`;
 }
 
-const CANCELLED_BY_TEXT = { CUSTOMER: 'you', REJECTED: 'the shop', SHOP: 'the shop' } as const;
+// An automatic cancellation is the shop's own rule; the order's history note says why.
+const CANCELLED_BY_TEXT = { CUSTOMER: 'you', REJECTED: 'the shop', SHOP: 'the shop', EXPIRED: 'the shop' } as const;
 
 /** "Pencil Box × 2, Gel Pen Set × 1": every line, flattened and later shortened to fit. */
 function itemList(context: NotificationContext): string | null {

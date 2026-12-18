@@ -100,7 +100,8 @@ describe('delivery pincode serviceability', () => {
     const replay = await request(app).post('/api/v1/orders').auth(token, { type: 'bearer' }).send(body);
     expect(replay.status).toBe(200);
     expect(replay.headers['idempotent-replayed']).toBe('true');
-    expect(replay.body.data).toEqual(first.body.data);
+    // The same order; only the tracking token is new (the server keeps only a hash, so it cannot repeat it).
+    expect({ ...replay.body.data, trackingToken: undefined }).toEqual({ ...first.body.data, trackingToken: undefined });
     expect(await prisma.order.count()).toBe(1);
     expect(await prisma.inventoryTransaction.count()).toBe(1);
     expect((await getStock(fixtures.products.notebook.id)).reservedQuantity).toBe(1);

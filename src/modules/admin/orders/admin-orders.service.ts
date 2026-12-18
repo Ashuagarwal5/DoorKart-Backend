@@ -25,7 +25,7 @@ import { cancelledBy, returnSummary } from '../../../lib/order-cancel.js';
 import type { ListOrdersQuery } from './admin-orders.schemas.js';
 
 /**
- * Note what is NOT selected anywhere in this file: trackingToken (the customer's access
+ * Note what is NOT selected anywhere in this file: trackingTokenHash (from the customer's access
  * credential), requestFingerprint and clientRequestId. Admin responses never carry them.
  */
 
@@ -50,7 +50,7 @@ const listSelect = {
   deliveredAt: true,
   rider: { select: { id: true, name: true, isActive: true } },
   items: { select: { quantity: true } },
-  statusHistory: { select: { status: true, createdAt: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
+  statusHistory: { select: { status: true, createdAt: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } },
   returnCases: { select: { status: true, kind: true, approvedAmountPaise: true, refundPaidAt: true } },
 } satisfies Prisma.OrderSelect;
 
@@ -68,7 +68,8 @@ function toListItem(order: ListedOrder) {
     statusHistory: statusHistory.map((entry) => ({
       status: entry.status,
       createdAt: entry.createdAt,
-      byCustomer: entry.adminUserId === null,
+      byCustomer: entry.adminUserId === null && !entry.isAutomatic,
+      automatic: entry.isAutomatic,
     })),
     // The same rules as the order's own page, so the list can offer the next step.
     allowedNextStatuses: ORDER_TRANSITIONS[order.orderStatus],
@@ -137,13 +138,15 @@ function toDetail(order: DetailedOrder) {
     allowedNextStatuses: ORDER_TRANSITIONS[order.orderStatus],
     canCollectPayment:
       order.paymentStatus === 'PENDING' && CASH_COLLECTION_STATUSES.includes(order.orderStatus),
-    cancelledBy: cancelledBy(order.orderStatus, order.statusHistory.map((entry) => ({ status: entry.status, adminUserId: entry.adminUser?.id ?? null }))),
+    cancelledBy: cancelledBy(order.orderStatus, order.statusHistory.map((entry) => ({ status: entry.status, adminUserId: entry.adminUser?.id ?? null, isAutomatic: entry.isAutomatic }))),
     returns: returnSummary(order.returnCases),
     statusHistory: order.statusHistory.map((entry) => ({
       status: entry.status,
       note: entry.note,
       createdAt: entry.createdAt,
       changedBy: entry.adminUser,
+      // Made by the server itself (an unconfirmed order cancelled after the time set in Settings).
+      automatic: entry.isAutomatic,
     })),
     paymentHistory: order.paymentHistory.map((entry) => ({
       fromStatus: entry.fromStatus,
@@ -163,15 +166,19 @@ function toDetail(order: DetailedOrder) {
 export type AdminOrderDetail = ReturnType<typeof toDetail>;
 
 /**
- * A cancelled order was closed by the customer, rejected by the shop before it accepted it, or
- * cancelled by the shop afterwards. The history tells them apart.
+ * A cancelled order was closed by the customer, rejected by the shop before it accepted it, cancelled by
+ * the shop afterwards, or cancelled automatically because nobody confirmed it in time. The history tells
+ * them apart.
  */
 export function closedByWhere(closedBy: NonNullable<ListOrdersQuery['closedBy']>): Prisma.OrderWhereInput {
   const byShop = { some: { status: 'CANCELLED' as const, adminUserId: { not: null } } };
   const accepted = { status: 'CONFIRMED' as const };
   const cancelled = { orderStatus: 'CANCELLED' as const };
   if (closedBy === 'customer') {
-    return { ...cancelled, statusHistory: { some: { status: 'CANCELLED', adminUserId: null } } };
+    return { ...cancelled, statusHistory: { some: { status: 'CANCELLED', adminUserId: null, isAutomatic: false } } };
+  }
+  if (closedBy === 'expired') {
+    return { ...cancelled, statusHistory: { some: { status: 'CANCELLED', isAutomatic: true } } };
   }
   return {
     ...cancelled,
@@ -262,7 +269,7 @@ async function customerInsight(customerId: string, thisOrderId: string) {
       take: 5,
       select: {
         id: true, orderNumber: true, orderStatus: true, paymentStatus: true, grandTotalPaise: true, createdAt: true,
-        statusHistory: { select: { status: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
+        statusHistory: { select: { status: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } },
       },
     }),
   ]);
@@ -491,7 +498,7 @@ export async function reopenDeliveredOrder(
     await emitDeliveryReopened(tx, id, history.id);
   });
 
-  console.log(`[orders] ${admin.email} reopened a delivered order (${id})`);
+  console.log(`[orders] ${admin.id} reopened a delivered order (${id})`);
   return getOrderDetail(id);
 }
 
@@ -508,7 +515,7 @@ export async function undoCashCollection(
 ): Promise<AdminOrderDetail> {
   // Every payment still standing gets a reversing entry; payments themselves are never edited.
   await prisma.$transaction((tx) => reverseAllPaymentsInTx(tx, id, reason, admin));
-  console.log(`[orders] ${admin.email} undid a cash collection (${id})`);
+  console.log(`[orders] ${admin.id} undid a cash collection (${id})`);
   return getOrderDetail(id);
 }
 

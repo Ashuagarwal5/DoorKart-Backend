@@ -5,6 +5,12 @@ import helmet from 'helmet';
 import { env } from './config/env.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { requestLogger } from './middleware/request-logger.js';
+import {
+  catalogRateLimiter,
+  DEFAULT_TRACKING_RATE_LIMIT,
+  trackingRateLimiter,
+  type WindowLimit,
+} from './middleware/public-rate-limits.js';
 import { createLoginLimiters, DEFAULT_LOGIN_RATE_LIMIT, type LoginRateLimit } from './modules/admin/auth/admin-auth.routes.js';
 import { createRiderAppRouter } from './modules/rider-app/rider-app.routes.js';
 import { createAdminRouter } from './modules/admin/admin.routes.js';
@@ -21,6 +27,10 @@ const API_PREFIX = '/api/v1';
 export type AppOptions = {
   /** Overridable so tests can exercise the limit without locking themselves out. */
   loginRateLimit?: LoginRateLimit;
+  /** Public catalogue, per address, in memory. Null switches it off. Default: CATALOG_RATE_LIMIT_PER_MINUTE (off in tests). */
+  catalogRateLimit?: WindowLimit | null;
+  /** Failed tracking-link lookups, per address, in the database. Null switches it off. Default: 30 per 15 minutes (off in tests). */
+  trackingRateLimit?: WindowLimit | null;
 };
 
 export function createApp(options: AppOptions = {}): Express {
@@ -64,6 +74,25 @@ export function createApp(options: AppOptions = {}): Express {
     app.use(docsRouter);
   }
   app.use(healthRouter);
+
+  // Limits on what anyone may call without signing in (see public-rate-limits). Mounted on exact path
+  // prefixes, so they never count admin, account or sign-in traffic.
+  const catalogLimit =
+    options.catalogRateLimit !== undefined
+      ? options.catalogRateLimit
+      : env.isTest || env.catalogRateLimitPerMinute === 0
+        ? null
+        : { limit: env.catalogRateLimitPerMinute, windowMs: 60_000 };
+  if (catalogLimit) {
+    const paths = ['/categories', '/brands', '/products', '/shop', '/delivery-areas'].map((path) => `${API_PREFIX}${path}`);
+    app.use(paths, catalogRateLimiter(catalogLimit));
+  }
+  const trackingLimit = options.trackingRateLimit !== undefined ? options.trackingRateLimit : env.isTest ? null : DEFAULT_TRACKING_RATE_LIMIT;
+  if (trackingLimit) {
+    // Reading or cancelling an order with its tracking token: /orders/:orderNumber and /orders/:orderNumber/cancel.
+    app.use(`${API_PREFIX}/orders/:orderNumber`, trackingRateLimiter(trackingLimit));
+  }
+
   app.use(API_PREFIX, catalogRouter);
   app.use(API_PREFIX, publicReviewsRouter);
   app.use(API_PREFIX, ordersRouter);

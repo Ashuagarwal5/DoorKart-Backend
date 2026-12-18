@@ -107,7 +107,8 @@ export async function releaseReservations(
   tx: TransactionClient,
   orderId: string,
   items: OrderLine[],
-  adminUserId?: string
+  adminUserId?: string,
+  note?: string
 ): Promise<void> {
   const lines = inLockOrder(items);
   for (const item of lines) {
@@ -132,6 +133,7 @@ export async function releaseReservations(
       type: 'RELEASE' as const,
       quantity: item.quantity,
       adminUserId,
+      note,
     })),
   });
 }

@@ -34,6 +34,11 @@ const envSchema = z.object({
   API_DOCS_ENABLED: z.enum(['true', 'false']).optional(),
   /** Days to keep security audit entries (at least 30; the database refuses to remove anything newer). */
   AUDIT_RETENTION_DAYS: z.coerce.number().int().min(30).max(3650).default(365),
+  /**
+   * Requests per minute one address may make to the public catalogue (products, categories, brands, shop
+   * details, delivery areas, public reviews). Counted in each server's memory; 0 switches it off.
+   */
+  CATALOG_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(0).max(100_000).default(300),
 });
 
 function parseSecretsKey(value: string): Buffer | null {
@@ -93,6 +98,7 @@ export const env = {
   secretsKey: secretsKey,
   apiDocsEnabled: (parsed.data.API_DOCS_ENABLED ?? (parsed.data.NODE_ENV === 'production' ? 'false' : 'true')) === 'true',
   auditRetentionDays: parsed.data.AUDIT_RETENTION_DAYS,
+  catalogRateLimitPerMinute: parsed.data.CATALOG_RATE_LIMIT_PER_MINUTE,
 };
 
 /** One line describing the running configuration, with no secret values, printed at start. */
@@ -104,5 +110,6 @@ export function describeEnvironment(): string {
     `secretsKey=${env.secretsKey ? 'set' : 'missing'}`,
     `apiDocs=${env.apiDocsEnabled ? 'on' : 'off'}`,
     `auditRetentionDays=${env.auditRetentionDays}`,
+    `catalogLimit=${env.catalogRateLimitPerMinute ? `${env.catalogRateLimitPerMinute}/min` : 'off'}`,
   ].join(' ');
 }

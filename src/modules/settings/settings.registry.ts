@@ -1,10 +1,11 @@
 /**
  * Every setting the admin panel can change. Adding a setting means adding a line here; the
  * Settings screen, validation, and secret handling all follow from this list. Nothing outside
- * this list can be stored.
+ * this list can be stored through the API (the server keeps a few internal rows of its own, such as
+ * `orders.autoCancelSince`, which no screen can see or change).
  */
 
-export type SettingGroup = 'shop' | 'email' | 'google' | 'signin' | 'reviews';
+export type SettingGroup = 'shop' | 'orders' | 'email' | 'google' | 'signin' | 'reviews';
 export type SettingType = 'text' | 'email' | 'number' | 'boolean' | 'password';
 
 export type SettingDefinition = {
@@ -28,6 +29,12 @@ export const SETTING_GROUPS: { id: SettingGroup; title: string; description: str
     id: 'shop',
     title: 'Shop details',
     description: 'Shown to customers in the app under Help & Support and About. Leave a box empty to hide it.',
+  },
+  {
+    id: 'orders',
+    title: 'Orders',
+    description:
+      'An order waiting for confirmation holds its stock. Cancelling forgotten orders automatically gives that stock back. An order with any payment recorded is never cancelled automatically.',
   },
   {
     id: 'signin',
@@ -108,6 +115,25 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     label: 'Terms of service web address',
     placeholder: 'https://yourshop.com/terms',
     type: 'text',
+  },
+  {
+    key: 'orders.autoCancelEnabled',
+    group: 'orders',
+    label: 'Cancel unconfirmed orders automatically',
+    description:
+      'The stock is released and the customer is told, as with any cancellation. Turning this on or changing the time never cancels anything at once: orders already waiting get the full time from that moment.',
+    type: 'boolean',
+    defaultValue: 'true',
+  },
+  {
+    key: 'orders.autoCancelHours',
+    group: 'orders',
+    label: 'Cancel after (hours)',
+    description: 'Counted from when the order was placed. From 6 to 720 hours (30 days).',
+    type: 'number',
+    defaultValue: '48',
+    min: 6,
+    max: 720,
   },
   {
     key: 'auth.emailEnabled',

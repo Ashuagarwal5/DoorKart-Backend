@@ -3,6 +3,7 @@ import { ZodError } from 'zod';
 
 import { env } from '../config/env.js';
 import { AppError, type ErrorCode } from '../lib/errors.js';
+import { describeError, newErrorReference, redact } from '../lib/safe-log.js';
 
 type ErrorBody = {
   success: false;
@@ -56,9 +57,13 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
     return;
   }
 
-  // Path only: query strings and headers may carry tracking tokens.
-  console.error(`[error] ${req.method} ${req.path}`, error);
-  const message =
-    !env.isProduction && error instanceof Error ? error.message : 'Something went wrong.';
-  res.status(500).json(errorBody('INTERNAL_ERROR', message));
+  // Never the raw error: its message can repeat customer data or credentials (see safe-log). Path only,
+  // masked: query strings and headers may carry tracking tokens. The reference ties the caller's error
+  // to this log line without revealing anything.
+  const reference = newErrorReference();
+  console.error(`[error] ref=${reference} ${req.method} ${redact(req.originalUrl.split('?')[0] ?? '', 200)} ${describeError(error)}`);
+  const message = env.isProduction
+    ? `Something went wrong. Reference: ${reference}.`
+    : `${describeError(error, { stack: false })} (reference ${reference})`;
+  res.status(500).json(errorBody('INTERNAL_ERROR', message, { reference }));
 };

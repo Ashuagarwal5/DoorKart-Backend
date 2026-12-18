@@ -4,19 +4,23 @@
  *  - CUSTOMER: the customer cancelled it (the history entry has no admin).
  *  - REJECTED: the shop turned it down before ever confirming it.
  *  - SHOP: the shop cancelled it after confirming.
+ *  - EXPIRED: the server cancelled it because the shop did not confirm it in time (an automatic entry).
  * Null while the order is not cancelled.
  */
-export type CancelledBy = 'CUSTOMER' | 'REJECTED' | 'SHOP';
+export type CancelledBy = 'CUSTOMER' | 'REJECTED' | 'SHOP' | 'EXPIRED';
 
 interface HistoryEntry {
   status: string;
   adminUserId: string | null;
+  /** Required, so every caller must read it: an automatic entry also has no admin, like a customer's. */
+  isAutomatic: boolean;
 }
 
 export function cancelledBy(orderStatus: string, history: HistoryEntry[]): CancelledBy | null {
   if (orderStatus !== 'CANCELLED') return null;
   const index = history.findLastIndex((entry) => entry.status === 'CANCELLED');
   if (index < 0) return null;
+  if (history[index]?.isAutomatic) return 'EXPIRED';
   if (history[index]?.adminUserId == null) return 'CUSTOMER';
   return history.some((entry) => entry.status === 'CONFIRMED') ? 'SHOP' : 'REJECTED';
 }

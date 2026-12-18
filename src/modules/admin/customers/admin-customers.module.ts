@@ -135,7 +135,7 @@ async function loadStats(customerIds?: string[]): Promise<Map<string, Stats>> {
     }),
     prisma.order.findMany({
       where: { orderStatus: 'CANCELLED', ...(customerIds ? { customerId: { in: customerIds } } : {}) },
-      select: { customerId: true, orderStatus: true, statusHistory: { select: { status: true, adminUserId: true }, orderBy: { createdAt: 'asc' } } },
+      select: { customerId: true, orderStatus: true, statusHistory: { select: { status: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } } },
     }),
   ]);
   for (const row of cases) {
@@ -358,7 +358,7 @@ adminCustomersRouter.get('/:id/orders', async (req, res) => {
       select: {
         id: true, orderNumber: true, orderStatus: true, paymentStatus: true, grandTotalPaise: true, createdAt: true,
         _count: { select: { items: true } },
-        statusHistory: { select: { status: true, adminUserId: true }, orderBy: { createdAt: 'asc' } },
+        statusHistory: { select: { status: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } },
         returnCases: { select: { status: true, kind: true, approvedAmountPaise: true, refundPaidAt: true } },
       },
     }),

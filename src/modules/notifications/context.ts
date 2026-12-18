@@ -31,7 +31,7 @@ export type NotificationContext = {
     /** The note on the status change that raised the event, as the customer sees it in their order history. */
     statusNote?: string | null;
     /** For a cancellation: who cancelled. Null for other events. */
-    cancelledBy?: 'CUSTOMER' | 'REJECTED' | 'SHOP' | null;
+    cancelledBy?: 'CUSTOMER' | 'REJECTED' | 'SHOP' | 'EXPIRED' | null;
   };
   /** Order lines (or the reviewed product), sorted by name, capped by the context builder. */
   items?: { name: string; quantity: number; unitPricePaise: number | null; packLabel: string | null }[];

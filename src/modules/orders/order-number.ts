@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 import type { TransactionClient } from '../../lib/prisma.js';
 
@@ -45,9 +45,19 @@ export function generateTrackingToken(): string {
   return randomBytes(24).toString('base64url');
 }
 
-/** Constant-time comparison so response timing reveals nothing about the real token. */
-export function isSameToken(provided: string, expected: string): boolean {
-  const providedBytes = Buffer.from(provided);
-  const expectedBytes = Buffer.from(expected);
+/**
+ * What the database keeps instead of the token: its SHA-256, as 64 hex characters. The token is 192 random
+ * bits, so a plain hash cannot be reversed or guessed; a copy of the database no longer opens orders. The
+ * migration that introduced this hashed the existing tokens the same way (PostgreSQL sha256 of the UTF-8
+ * text), so links customers already hold keep working.
+ */
+export function hashTrackingToken(token: string): string {
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+/** Compares the hash of the presented token with the stored hash, in constant time. */
+export function matchesTrackingToken(provided: string, storedHash: string): boolean {
+  const providedBytes = Buffer.from(hashTrackingToken(provided), 'utf8');
+  const expectedBytes = Buffer.from(storedHash, 'utf8');
   return providedBytes.length === expectedBytes.length && timingSafeEqual(providedBytes, expectedBytes);
 }

@@ -1,8 +1,11 @@
+import type { Request } from 'express';
 import { z } from 'zod';
 
 import { AppError, conflict } from '../../lib/errors.js';
 import { prisma } from '../../lib/prisma.js';
 import { decryptSecret, encryptSecret, isSecretsKeyConfigured } from '../../lib/secrets.js';
+import type { AdminContext } from '../admin/auth/session.js';
+import { recordSecurityEvent } from '../security/audit.service.js';
 import { getTransport, type ServiceAccount } from './fcm.js';
 
 const CONFIG_ID = 'fcm';
@@ -116,8 +119,10 @@ function describeFailure(category: string): string {
  */
 export async function replaceCredentials(
   input: { projectId: string; serviceAccountJson: string; confirmReplace: boolean },
-  adminId: string
+  admin: AdminContext,
+  req?: Request
 ): Promise<ProviderConfigView> {
+  const adminId = admin.id;
   if (!isSecretsKeyConfigured()) {
     throw new AppError(503, 'SECRETS_NOT_CONFIGURED', 'The server has no SECRETS_KEY yet, so credentials cannot be stored safely.');
   }
@@ -142,24 +147,43 @@ export async function replaceCredentials(
     lastTestMessage: 'Credentials accepted when saved.',
     updatedByAdminId: adminId,
   };
-  await prisma.notificationProviderConfig.upsert({
-    where: { id: CONFIG_ID },
-    create: { id: CONFIG_ID, ...data },
-    update: data,
+  // The audit entry names the project only: never the key, its id or the service account's email.
+  await prisma.$transaction(async (tx) => {
+    await tx.notificationProviderConfig.upsert({
+      where: { id: CONFIG_ID },
+      create: { id: CONFIG_ID, ...data },
+      update: data,
+    });
+    await recordSecurityEvent(tx, {
+      action: 'NOTIFICATION_PROVIDER_CHANGED',
+      actor: admin,
+      details: { change: existing?.credentialEncrypted ? 'credentials replaced' : 'credentials saved', projectId: account.projectId },
+      req,
+    });
   });
   console.log(`[notifications] credentials ${existing?.credentialEncrypted ? 'replaced' : 'saved'} by admin ${adminId}`);
   return getProviderConfigView();
 }
 
-export async function setProviderEnabled(isEnabled: boolean, adminId: string): Promise<ProviderConfigView> {
+export async function setProviderEnabled(isEnabled: boolean, admin: AdminContext, req?: Request): Promise<ProviderConfigView> {
   const row = await prisma.notificationProviderConfig.findUnique({ where: { id: CONFIG_ID } });
   if (isEnabled && !row?.credentialEncrypted) {
     throw conflict('PUSH_NOT_CONFIGURED', 'Save Firebase credentials before enabling push notifications.');
   }
   if (row) {
-    await prisma.notificationProviderConfig.update({
-      where: { id: CONFIG_ID },
-      data: { isEnabled, updatedByAdminId: adminId },
+    await prisma.$transaction(async (tx) => {
+      await tx.notificationProviderConfig.update({
+        where: { id: CONFIG_ID },
+        data: { isEnabled, updatedByAdminId: admin.id },
+      });
+      if (row.isEnabled !== isEnabled) {
+        await recordSecurityEvent(tx, {
+          action: 'NOTIFICATION_PROVIDER_CHANGED',
+          actor: admin,
+          details: { change: isEnabled ? 'push notifications switched on' : 'push notifications switched off' },
+          req,
+        });
+      }
     });
   }
   return getProviderConfigView();

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { pageNumber } from '../../lib/pagination.js';
+
 const MAX_PAGE_SIZE = 50;
 
 /** Query-string booleans: only the literal strings "true" and "false" are accepted. */
@@ -13,7 +15,7 @@ const paise = z.coerce.number().int().min(0).max(100_000_000);
 
 export const listProductsQuerySchema = z
   .object({
-    page: z.coerce.number().int().min(1).default(1),
+    page: pageNumber,
     limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(20),
     /** Category slug. */
     category: z.string().trim().min(1).max(100).optional(),
