@@ -8,11 +8,12 @@ import { getAccount } from '../../middleware/account-auth.js';
 import { getAdmin } from '../../middleware/admin-auth.js';
 import { adminQuery, manualBody, moderationBody, ownQuery, productParams, publicQuery, reviewBody } from './reviews.schemas.js';
 import { adminReviews, deleteReview, editReview, manualReview, moderateReview, myReviews, publicReviews, reviewEligibility, submitReview } from './reviews.service.js';
+import { PostgresRateLimitStore } from '../../lib/rate-limit-store.js';
 
 export const publicReviewsRouter = Router();
 export const accountReviewsRouter = Router();
 export const adminReviewsRouter = Router();
-const reviewLimiter = rateLimit({ windowMs: 3600000, limit: 30, skip: () => env.isTest, standardHeaders: true, legacyHeaders: false,
+const reviewLimiter = rateLimit({ windowMs: 3600000, limit: 30, store: new PostgresRateLimitStore('reviews:address'), skip: () => env.isTest, standardHeaders: true, legacyHeaders: false,
   handler: (_req, _res, next) => next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many review changes. Please try again later.')) });
 publicReviewsRouter.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 publicReviewsRouter.get('/products/:productId/reviews', async (req, res) => {

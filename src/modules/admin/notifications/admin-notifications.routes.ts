@@ -40,6 +40,7 @@ import {
   updateTemplate,
   updateTemplateBody,
 } from '../../notifications/templates.service.js';
+import { PostgresRateLimitStore } from '../../../lib/rate-limit-store.js';
 
 // Mounted behind requireAdmin and the trusted-origin check. Template and history work is open
 // to every staff role; credentials and test sends are SUPER_ADMIN only.
@@ -53,6 +54,7 @@ adminNotificationsRouter.use((_req, res, next) => {
 const testLimiter = rateLimit({
   windowMs: 10 * 60_000,
   limit: 10,
+  store: new PostgresRateLimitStore('notifications:test-send'),
   skip: () => env.isTest,
   standardHeaders: true,
   legacyHeaders: false,

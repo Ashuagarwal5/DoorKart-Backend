@@ -5,7 +5,13 @@ import path from 'node:path';
 import { z } from 'zod';
 
 const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  /**
+   * Required, with no default: a server that silently fell back to development would accept requests
+   * from any website and show internal errors. Set it to "production" on a real server.
+   */
+  NODE_ENV: z.enum(['development', 'test', 'production'], {
+    error: 'set NODE_ENV to "development", "test" or "production" (it has no default)',
+  }),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   CORS_ORIGINS: z.string().default(''),
@@ -26,6 +32,8 @@ const envSchema = z.object({
   SECRETS_KEY: z.string().trim().default(''),
   /** Serves Swagger UI at /docs. On by default except in production, where it must be switched on deliberately. */
   API_DOCS_ENABLED: z.enum(['true', 'false']).optional(),
+  /** Days to keep security audit entries (at least 30; the database refuses to remove anything newer). */
+  AUDIT_RETENTION_DAYS: z.coerce.number().int().min(30).max(3650).default(365),
 });
 
 function parseSecretsKey(value: string): Buffer | null {
@@ -57,6 +65,17 @@ if (parsed.data.NODE_ENV === 'production' && parsed.data.DATABASE_URL.includes('
   process.exit(1);
 }
 
+// Production must never run with the permissive development fallbacks.
+if (parsed.data.NODE_ENV === 'production') {
+  const missing: string[] = [];
+  if (parsed.data.CORS_ORIGINS.trim() === '') missing.push('CORS_ORIGINS: list the admin panel\'s address(es), e.g. https://admin.example.com');
+  if (parsed.data.SECRETS_KEY === '') missing.push('SECRETS_KEY: create one with `npm run secrets:key`');
+  if (missing.length) {
+    console.error(`Invalid environment configuration for production:\n  ${missing.join('\n  ')}`);
+    process.exit(1);
+  }
+}
+
 const secretsKey = parseSecretsKey(parsed.data.SECRETS_KEY);
 
 export const env = {
@@ -73,4 +92,17 @@ export const env = {
   uploadDir: path.resolve(parsed.data.UPLOAD_DIR),
   secretsKey: secretsKey,
   apiDocsEnabled: (parsed.data.API_DOCS_ENABLED ?? (parsed.data.NODE_ENV === 'production' ? 'false' : 'true')) === 'true',
+  auditRetentionDays: parsed.data.AUDIT_RETENTION_DAYS,
 };
+
+/** One line describing the running configuration, with no secret values, printed at start. */
+export function describeEnvironment(): string {
+  return [
+    `mode=${env.nodeEnv}`,
+    `trustedProxies=${env.trustProxyHops}`,
+    `allowedOrigins=${env.corsOrigins.length}`,
+    `secretsKey=${env.secretsKey ? 'set' : 'missing'}`,
+    `apiDocs=${env.apiDocsEnabled ? 'on' : 'off'}`,
+    `auditRetentionDays=${env.auditRetentionDays}`,
+  ].join(' ');
+}

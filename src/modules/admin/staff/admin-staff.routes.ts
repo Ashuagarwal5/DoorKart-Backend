@@ -8,8 +8,12 @@ import { idParamsSchema } from '../../../lib/params.js';
 import { prisma } from '../../../lib/prisma.js';
 import { isUniqueViolation } from '../../../lib/prisma-errors.js';
 import { getAdmin, requireRole } from '../../../middleware/admin-auth.js';
-import { hashPassword, validateNewPassword } from '../auth/password.js';
-import { revokeAllSessions } from '../auth/session.js';
+import type { Request } from 'express';
+
+import { hashPassword, validateNewPassword, verifyPassword } from '../auth/password.js';
+import { passwordCheckLimiter } from '../auth/password-limits.js';
+import type { AdminContext } from '../auth/session.js';
+import { recordSecurityEvent } from '../../security/audit.service.js';
 import { openWorkOf } from '../riders/riders.service.js';
 import { cashInHand } from '../riders/rider-cash.service.js';
 
@@ -17,6 +21,12 @@ import { cashInHand } from '../riders/rider-cash.service.js';
  * Staff accounts. Super admins only: they create logins, switch them on and off, and set a
  * new password for someone who forgot theirs. Accounts are deactivated, never deleted, so the
  * names on order and stock history stay meaningful. The password hash is never returned.
+ *
+ * Creating an account, changing a role, switching an account off or on, and resetting a password
+ * also need the super admin's own current password (`currentPassword`): a stolen session alone
+ * cannot take over the shop. Wrong passwords are rate-limited per account, and every such action
+ * (and every wrong password) is written to the security audit log. Sessions of an account end
+ * immediately when its role changes, it is switched off, or its password is reset.
  */
 export const adminStaffRouter = Router();
 adminStaffRouter.use(requireRole('SUPER_ADMIN'));
@@ -38,12 +48,15 @@ const staffSelect = {
 const roleSchema = z.enum(['SUPER_ADMIN', 'ADMIN', 'RIDER']);
 const nameSchema = z.string().trim().min(1).max(100);
 const passwordSchema = z.string().min(1).max(200);
+/** The signed-in super admin's own password, confirming a powerful action. */
+const currentPasswordSchema = z.string().min(1).max(200);
 
 const createBodySchema = z.strictObject({
   name: nameSchema,
   email: z.string().trim().min(3).max(254).pipe(z.email()),
   password: passwordSchema,
   role: roleSchema.default('ADMIN'),
+  currentPassword: currentPasswordSchema.optional(),
 });
 
 const updateBodySchema = z
@@ -51,10 +64,23 @@ const updateBodySchema = z
     name: nameSchema.optional(),
     role: roleSchema.optional(),
     isActive: z.boolean().optional(),
+    currentPassword: currentPasswordSchema.optional(),
   })
-  .refine((value) => Object.values(value).some((field) => field !== undefined), 'Nothing to change.');
+  .refine((value) => value.name !== undefined || value.role !== undefined || value.isActive !== undefined, 'Nothing to change.');
 
-const resetPasswordBodySchema = z.strictObject({ newPassword: passwordSchema });
+const resetPasswordBodySchema = z.strictObject({ newPassword: passwordSchema, currentPassword: currentPasswordSchema.optional() });
+
+/**
+ * Confirms the actor's own password. Missing: 400 REAUTH_REQUIRED. Wrong: audited, then 422 (not 401,
+ * which would sign the panel out). The rate limiter in front counts the failures.
+ */
+async function confirmActorPassword(actor: AdminContext, password: string | undefined, req: Request): Promise<void> {
+  if (!password) throw new AppError(400, 'REAUTH_REQUIRED', 'Enter your password to confirm this change.');
+  const own = await prisma.adminUser.findUnique({ where: { id: actor.id }, select: { passwordHash: true } });
+  if (own && (await verifyPassword(password, own.passwordHash))) return;
+  await recordSecurityEvent(prisma, { action: 'REAUTH_FAILED', actor, details: { route: `${req.method} ${req.baseUrl}${req.route?.path ?? ''}` }, req });
+  throw new AppError(422, 'INVALID_CREDENTIALS', 'Your password is not correct.');
+}
 
 function assertStrongPassword(password: string): void {
   const problem = validateNewPassword(password);
@@ -71,11 +97,12 @@ adminStaffRouter.get('/', async (_req, res) => {
   sendSuccess(res, { items: staff });
 });
 
-adminStaffRouter.post('/', async (req, res) => {
+adminStaffRouter.post('/', passwordCheckLimiter, async (req, res) => {
   const body = createBodySchema.parse(req.body);
   assertStrongPassword(body.password);
   const email = normalizeEmail(body.email);
   const actor = getAdmin(res);
+  await confirmActorPassword(actor, body.currentPassword, req);
 
   const duplicate = () => new AppError(409, 'ADMIN_EXISTS', 'A staff account with this email already exists.');
   if (await prisma.adminUser.findUnique({ where: { email }, select: { id: true } })) {
@@ -84,9 +111,11 @@ adminStaffRouter.post('/', async (req, res) => {
 
   let created;
   try {
-    created = await prisma.adminUser.create({
-      data: { name: body.name, email, role: body.role, passwordHash: await hashPassword(body.password) },
-      select: staffSelect,
+    const passwordHash = await hashPassword(body.password);
+    created = await prisma.$transaction(async (tx) => {
+      const row = await tx.adminUser.create({ data: { name: body.name, email, role: body.role, passwordHash }, select: staffSelect });
+      await recordSecurityEvent(tx, { action: 'STAFF_CREATED', actor, target: row, details: { role: row.role }, req });
+      return row;
     });
   } catch (error) {
     throw isUniqueViolation(error, 'email') ? duplicate() : error;
@@ -96,10 +125,11 @@ adminStaffRouter.post('/', async (req, res) => {
   sendSuccess(res, created, 201);
 });
 
-adminStaffRouter.patch('/:id', async (req, res) => {
+adminStaffRouter.patch('/:id', passwordCheckLimiter, async (req, res) => {
   const { id } = idParamsSchema.parse(req.params);
   const body = updateBodySchema.parse(req.body);
   const actor = getAdmin(res);
+  const privileged = body.role !== undefined || body.isActive !== undefined;
 
   // Changing your own role or active flag could lock the shop out of its own admin panel.
   if (id === actor.id && (body.role !== undefined || body.isActive !== undefined)) {
@@ -110,10 +140,20 @@ adminStaffRouter.patch('/:id', async (req, res) => {
     );
   }
 
+  if (privileged) await confirmActorPassword(actor, body.currentPassword, req);
+
   const updated = await prisma.$transaction(async (tx) => {
+    // Role and on/off changes lock every super-admin row first (in id order, so two changes never
+    // deadlock), then the target. Two super admins demoting or switching off each other at the same
+    // instant are therefore handled one after the other, and the last-super-admin check below sees
+    // the first change before deciding the second.
+    if (privileged) {
+      await tx.$queryRaw`SELECT "id" FROM "AdminUser" WHERE "role" = 'SUPER_ADMIN' ORDER BY "id" FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "AdminUser" WHERE "id" = ${id} FOR UPDATE`;
+    }
     // A rider who still holds deliveries or pickups keeps them until they are moved to someone else,
     // so nothing is left with an account that can no longer sign in or see them.
-    const current = await tx.adminUser.findUnique({ where: { id }, select: { role: true } });
+    const current = await tx.adminUser.findUnique({ where: { id }, select: { role: true, isActive: true, name: true, email: true } });
     const leavesRiderWork = current?.role === 'RIDER' && (body.isActive === false || (body.role !== undefined && body.role !== 'RIDER'));
     if (leavesRiderWork) {
       await tx.$queryRaw`SELECT "id" FROM "AdminUser" WHERE "id" = ${id} FOR UPDATE`;
@@ -142,36 +182,48 @@ adminStaffRouter.patch('/:id', async (req, res) => {
     if (await tx.adminUser.count({ where: { role: 'SUPER_ADMIN', isActive: true } }) === 0) {
       throw new AppError(409, 'ADMIN_SELF_CHANGE', 'There must always be at least one active super admin.');
     }
-    return tx.adminUser.findUniqueOrThrow({ where: { id }, select: staffSelect });
+    const after = await tx.adminUser.findUniqueOrThrow({ where: { id }, select: staffSelect });
+    const target = { id, name: after.name, email: after.email };
+    const roleChanged = current !== null && body.role !== undefined && body.role !== current.role;
+    const switchedOff = current !== null && body.isActive === false && current.isActive;
+    // Ends every session (panel cookie and rider app token alike) in the same transaction as the change.
+    if (roleChanged || switchedOff) await tx.adminSession.deleteMany({ where: { adminUserId: id } });
+    if (roleChanged) {
+      await recordSecurityEvent(tx, { action: 'STAFF_ROLE_CHANGED', actor, target, details: { from: current.role, to: after.role, signedOut: true }, req });
+    }
+    if (switchedOff) {
+      await recordSecurityEvent(tx, { action: 'STAFF_DEACTIVATED', actor, target, details: { role: after.role, signedOut: true }, req });
+    }
+    if (current !== null && body.isActive === true && !current.isActive) {
+      await recordSecurityEvent(tx, { action: 'STAFF_REACTIVATED', actor, target, details: { role: after.role }, req });
+    }
+    return after;
   });
-
-  if (body.isActive === false) {
-    await revokeAllSessions(id);
-  }
 
   console.log(`[staff] ${actor.email} updated ${updated.email}: ${Object.keys(body).join(', ')}`);
   sendSuccess(res, updated);
 });
 
-adminStaffRouter.post('/:id/reset-password', async (req, res) => {
+adminStaffRouter.post('/:id/reset-password', passwordCheckLimiter, async (req, res) => {
   const { id } = idParamsSchema.parse(req.params);
-  const { newPassword } = resetPasswordBodySchema.parse(req.body);
+  const { newPassword, currentPassword } = resetPasswordBodySchema.parse(req.body);
   const actor = getAdmin(res);
 
   if (id === actor.id) {
     throw new AppError(409, 'ADMIN_SELF_CHANGE', 'Use "Change password" on your profile for your own account.');
   }
   assertStrongPassword(newPassword);
+  await confirmActorPassword(actor, currentPassword, req);
 
-  const { count } = await prisma.adminUser.updateMany({
-    where: { id },
-    data: { passwordHash: await hashPassword(newPassword) },
+  const passwordHash = await hashPassword(newPassword);
+  await prisma.$transaction(async (tx) => {
+    const target = await tx.adminUser.findUnique({ where: { id }, select: { id: true, name: true, email: true } });
+    if (!target) throw notFound('ADMIN_NOT_FOUND', 'This staff account does not exist.');
+    await tx.adminUser.update({ where: { id }, data: { passwordHash } });
+    // Whoever held the old password (or a session made with it) is signed out at once.
+    await tx.adminSession.deleteMany({ where: { adminUserId: id } });
+    await recordSecurityEvent(tx, { action: 'STAFF_PASSWORD_RESET', actor, target, details: { signedOut: true }, req });
   });
-  if (count === 0) {
-    throw notFound('ADMIN_NOT_FOUND', 'This staff account does not exist.');
-  }
-  // Whoever held the old password (or a session made with it) is signed out at once.
-  await revokeAllSessions(id);
 
   console.log(`[staff] ${actor.email} reset a password (${id})`);
   sendSuccess(res, { reset: true });

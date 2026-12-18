@@ -44,7 +44,7 @@ export function createRiderAppRouter(limiters: LoginLimiters) {
     next();
   });
 
-  router.post('/auth/login', limiters.address, limiters.account, async (req, res) => {
+  router.post('/auth/login', limiters.address, limiters.account, limiters.email, async (req, res) => {
     const body = loginBodySchema.parse(req.body);
     const account = await verifyStaffLogin(body.email, body.password);
     // A shop account gets the same answer as a wrong password: this door only opens for riders.

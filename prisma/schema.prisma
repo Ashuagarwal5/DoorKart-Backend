@@ -979,3 +979,57 @@ model NotificationDelivery {
   @@index([notificationId])
   @@index([createdAt])
 }
+
+// ---------------------------------------------------------------------------- security
+
+/**
+ * One rate-limit counter, shared by every API instance and kept across restarts. `key` is an
+ * HMAC-SHA256 of the limiter name and the identifier (an IP address or an email), so the table never
+ * holds raw addresses or emails. Updated with one atomic upsert per request; expired rows are swept.
+ */
+model RateLimitBucket {
+  key     String   @id
+  hits    Int
+  resetAt DateTime
+
+  @@index([resetAt])
+}
+
+/** What a security audit entry records. Never a password, code, token or other credential. */
+enum SecurityAuditAction {
+  STAFF_CREATED
+  STAFF_ROLE_CHANGED
+  STAFF_DEACTIVATED
+  STAFF_REACTIVATED
+  STAFF_PASSWORD_RESET
+  OWN_PASSWORD_CHANGED
+  REAUTH_FAILED
+  STAFF_LOGIN_LOCKED
+}
+
+/**
+ * Append-only record of sensitive staff actions. A database trigger refuses every edit, and refuses
+ * deletion except by the retention sweep (which must switch it on for its own transaction) and then
+ * only for rows older than 30 days. Names, roles and emails are snapshots, kept even if the account
+ * changes later.
+ */
+model SecurityAuditEvent {
+  id          String              @id @default(cuid())
+  action      SecurityAuditAction
+  actorId     String?
+  actorName   String?
+  actorRole   String?
+  targetId    String?
+  targetName  String?
+  targetEmail String?
+  /** Before/after values such as roles or active status; never credentials. */
+  details     Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime            @default(now())
+
+  @@index([createdAt, id])
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
+  @@index([targetId, createdAt])
+}

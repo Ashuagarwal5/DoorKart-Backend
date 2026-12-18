@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { advance, createTestAdmin, placeTestOrder, prisma, resetDatabase, seedFixtures, signIn, type AdminAgent, type Fixtures } from './helpers.js';
+import { advance, createTestAdmin, placeTestOrder, prisma, resetDatabase, seedFixtures, signIn, type AdminAgent, type Fixtures, TEST_PASSWORD } from './helpers.js';
 
 const OWNER = 'owner@example.test';
 const HELPER = 'helper@example.test';
@@ -173,7 +173,7 @@ describe('replanning a pickup with someone else', () => {
 });
 
 describe('deactivating a rider', () => {
-  const deactivate = (id: string) => owner.patch(`${api}/staff/${id}`).send({ isActive: false });
+  const deactivate = (id: string) => owner.patch(`${api}/staff/${id}`).send({ currentPassword: TEST_PASSWORD, isActive: false });
 
   it('waits until their open work is moved, then signs them out everywhere', async () => {
     const o = await order();
@@ -181,15 +181,19 @@ describe('deactivating a rider', () => {
     const refused = await deactivate(ravi.id);
     expect(refused.status).toBe(409);
     expect(refused.body.error.code).toBe('RIDER_HAS_OPEN_WORK');
-    expect((await owner.patch(`${api}/staff/${ravi.id}`).send({ role: 'ADMIN' })).body.error.code).toBe('RIDER_HAS_OPEN_WORK');
+    expect((await owner.patch(`${api}/staff/${ravi.id}`).send({ currentPassword: TEST_PASSWORD, role: 'ADMIN' })).body.error.code).toBe('RIDER_HAS_OPEN_WORK');
     await assign(helper, o.id, sunil.id, 'Ravi is leaving');
     expect((await deactivate(ravi.id)).status).toBe(200);
     expect((await ravi.agent.get(`${api}/rider/today`)).status).toBe(401);
   });
 
-  it('applies a role change on the very next request', async () => {
-    expect((await owner.patch(`${api}/staff/${sunil.id}`).send({ role: 'ADMIN' })).status).toBe(200);
-    expect((await sunil.agent.get(`${api}/rider/today`)).status).toBe(403);
-    expect((await sunil.agent.get(`${api}/orders`)).status).toBe(200);
+  it('ends every session on a role change, and the new role applies after signing in again', async () => {
+    expect((await owner.patch(`${api}/staff/${sunil.id}`).send({ currentPassword: TEST_PASSWORD, role: 'ADMIN' })).status).toBe(200);
+    // The old session is gone at once, on every route.
+    expect((await sunil.agent.get(`${api}/rider/today`)).status).toBe(401);
+    expect((await sunil.agent.get(`${api}/orders`)).status).toBe(401);
+    const again = await signIn('sunil@example.test');
+    expect((await again.get(`${api}/rider/today`)).status).toBe(403);
+    expect((await again.get(`${api}/orders`)).status).toBe(200);
   });
 });

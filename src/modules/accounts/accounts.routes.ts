@@ -24,11 +24,13 @@ import { accountEmailSchema, accountMobileSchema, registrationBodySchema } from 
 import { linkGoogleAccount, signInWithGoogle } from './google.service.js';
 import { registerAccount, requestEmailOtp, verifyEmailOtp, verifyRegistrationOtp } from './otp.service.js';
 import { accountDevicesRouter, accountNotificationsRouter } from '../notifications/notifications.routes.js';
+import { PostgresRateLimitStore } from '../../lib/rate-limit-store.js';
 
 /** Per IP address, on top of the per-email limits. Tests exercise the database limits separately. */
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 40,
+  store: new PostgresRateLimitStore('customer-auth:address'),
   standardHeaders: true,
   legacyHeaders: false,
   skip: () => env.isTest,

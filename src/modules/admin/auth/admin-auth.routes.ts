@@ -1,4 +1,4 @@
-import { type RequestHandler, Router } from 'express';
+import { type Request, type RequestHandler, Router } from 'express';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 
@@ -7,6 +7,9 @@ import { AppError } from '../../../lib/errors.js';
 import { sendSuccess } from '../../../lib/http.js';
 import { prisma } from '../../../lib/prisma.js';
 import { getAdmin, requireAdmin } from '../../../middleware/admin-auth.js';
+import { PostgresRateLimitStore } from '../../../lib/rate-limit-store.js';
+import { recordSecurityEvent } from '../../security/audit.service.js';
+import { passwordCheckLimiter } from './password-limits.js';
 import { hashPassword, validateNewPassword, verifyAgainstDummy, verifyPassword } from './password.js';
 import {
   clearSessionCookie,
@@ -17,13 +20,21 @@ import {
   setSessionCookie,
 } from './session.js';
 
-export type LoginRateLimit = { limit: number; windowMs: number };
+export type LoginRateLimit = {
+  limit: number;
+  windowMs: number;
+  /** Failed sign-ins per email from ANY address (default 30). */
+  perEmailLimit?: number;
+  /** Window for perEmailLimit (default one hour). */
+  perEmailWindowMs?: number;
+};
 
 /**
- * 10 failed attempts per address and email per 15 minutes, and ten times that per address over
- * all emails. Successful logins are not counted.
+ * 10 failed attempts per address and email per 15 minutes, ten times that per address over all emails,
+ * and 30 per email per hour from any address. Successful logins are not counted. All three are kept in
+ * the shared database store, so they hold across restarts and across API instances.
  */
-export const DEFAULT_LOGIN_RATE_LIMIT: LoginRateLimit = { limit: 10, windowMs: 15 * 60 * 1000 };
+export const DEFAULT_LOGIN_RATE_LIMIT: LoginRateLimit = { limit: 10, windowMs: 15 * 60 * 1000, perEmailLimit: 30, perEmailWindowMs: 60 * 60 * 1000 };
 
 export const loginBodySchema = z.strictObject({
   email: z.string().trim().min(3).max(254),
@@ -41,7 +52,20 @@ export const changePasswordBodySchema = z.strictObject({
 export const invalidCredentials = () =>
   new AppError(401, 'INVALID_CREDENTIALS', 'Incorrect email or password.');
 
-export type LoginLimiters = { address: RequestHandler; account: RequestHandler };
+export type LoginLimiters = { address: RequestHandler; account: RequestHandler; email: RequestHandler };
+
+const loginEmail = (req: Request) => {
+  const email: unknown = (req.body as { email?: unknown } | undefined)?.email;
+  return typeof email === 'string' ? normalizeEmail(email).slice(0, 254) : '';
+};
+
+/** Audits the first refused sign-in of a window, only for an email that belongs to a staff account. */
+async function auditLockout(req: Request) {
+  const info = (req as Request & { rateLimit?: { current: number; limit: number } }).rateLimit;
+  if (!info || info.current !== info.limit + 1) return;
+  const account = await prisma.adminUser.findUnique({ where: { email: loginEmail(req) }, select: { id: true, name: true, email: true } });
+  if (account) await recordSecurityEvent(prisma, { action: 'STAFF_LOGIN_LOCKED', target: account, details: { failedAttempts: info.limit }, req });
+}
 
 /**
  * The sign-in rate limits. Created once per app and shared by every door staff sign in through (the panel
@@ -61,15 +85,31 @@ export function createLoginLimiters(loginRateLimit: LoginRateLimit): LoginLimite
   const loginLimiter = rateLimit({
     ...loginLimiterOptions,
     limit: loginRateLimit.limit,
-    keyGenerator: (req) => {
-      const email: unknown = (req.body as { email?: unknown } | undefined)?.email;
-      const account = typeof email === 'string' ? normalizeEmail(email).slice(0, 254) : '';
-      return `${ipKeyGenerator(req.ip ?? '')}|${account}`;
-    },
+    store: new PostgresRateLimitStore('staff-login:address-email'),
+    keyGenerator: (req) => `${ipKeyGenerator(req.ip ?? '')}|${loginEmail(req)}`,
   });
   // Bounds guessing spread across many emails from one address.
-  const addressLimiter = rateLimit({ ...loginLimiterOptions, limit: loginRateLimit.limit * 10 });
-  return { address: addressLimiter, account: loginLimiter };
+  const addressLimiter = rateLimit({
+    ...loginLimiterOptions,
+    limit: loginRateLimit.limit * 10,
+    store: new PostgresRateLimitStore('staff-login:address'),
+  });
+  // Bounds guessing at one email spread across many addresses. The same answer whether or not the
+  // email exists, so it reveals nothing; the first lockout of a window is audited for real accounts.
+  const emailLimiter = rateLimit({
+    ...loginLimiterOptions,
+    windowMs: loginRateLimit.perEmailWindowMs ?? 60 * 60 * 1000,
+    limit: loginRateLimit.perEmailLimit ?? 30,
+    store: new PostgresRateLimitStore('staff-login:email'),
+    keyGenerator: (req) => loginEmail(req),
+    handler: ((req, _res, next) => {
+      auditLockout(req).then(
+        () => next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many sign-in attempts. Try again later.')),
+        (error: unknown) => next(error)
+      );
+    }) as RequestHandler,
+  });
+  return { address: addressLimiter, account: loginLimiter, email: emailLimiter };
 }
 
 /**
@@ -96,7 +136,7 @@ export async function verifyStaffLogin(rawEmail: string, password: string) {
 export function createAdminAuthRouter(loginRateLimit: LoginRateLimit, limiters: LoginLimiters = createLoginLimiters(loginRateLimit)) {
   const router = Router();
 
-  router.post('/login', limiters.address, limiters.account, async (req, res) => {
+  router.post('/login', limiters.address, limiters.account, limiters.email, async (req, res) => {
     const body = loginBodySchema.parse(req.body);
     const admin = await verifyStaffLogin(body.email, body.password);
 
@@ -126,22 +166,12 @@ export function createAdminAuthRouter(loginRateLimit: LoginRateLimit, limiters: 
     sendSuccess(res, { loggedOut: true });
   });
 
-  const passwordLimiter = rateLimit({
-    windowMs: loginRateLimit.windowMs,
-    limit: loginRateLimit.limit,
-    standardHeaders: 'draft-7',
-    legacyHeaders: false,
-    skipSuccessfulRequests: true,
-    handler: (_req, _res, next) =>
-      next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many attempts. Try again later.')),
-  });
-
   /**
    * Changes the signed-in admin's own password. The current password must be right (a stolen
    * session alone cannot take over the account), and every OTHER session of this admin is
    * signed out; this browser stays signed in.
    */
-  router.post('/change-password', requireAdmin, passwordLimiter, async (req, res) => {
+  router.post('/change-password', requireAdmin, passwordCheckLimiter, async (req, res) => {
     const body = changePasswordBodySchema.parse(req.body);
     const { id, sessionId } = getAdmin(res);
 
@@ -157,9 +187,12 @@ export function createAdminAuthRouter(loginRateLimit: LoginRateLimit, limiters: 
       throw new AppError(400, 'VALIDATION_ERROR', 'Choose a password different from the current one.');
     }
 
-    await prisma.adminUser.update({
-      where: { id },
-      data: { passwordHash: await hashPassword(body.newPassword) },
+    await prisma.$transaction(async (tx) => {
+      await tx.adminUser.update({ where: { id }, data: { passwordHash: await hashPassword(body.newPassword) } });
+      await recordSecurityEvent(tx, {
+        action: 'OWN_PASSWORD_CHANGED', actor: getAdmin(res), target: { id, name: admin.name, email: admin.email },
+        details: { othersSignedOut: true }, req,
+      });
     });
     await revokeOtherSessions(id, sessionId);
 

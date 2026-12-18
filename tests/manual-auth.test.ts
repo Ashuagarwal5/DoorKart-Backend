@@ -74,13 +74,25 @@ describe('manual registration', () => {
     expect((await verifyRegistration()).body.error.code).toBe('INVALID_OTP');
   });
 
-  it('rejects an existing email without changing its verified profile or provider', async () => {
+  it('answers an existing email exactly like a new one, without revealing or changing the account', async () => {
     const original = await registered();
-    const result = await register({ ...signup, fullName: 'Someone Else', mobile: '+441234567890' });
-    expect(result.status).toBe(409);
-    expect(result.body.error.code).toBe('ACCOUNT_EXISTS');
+    // Both emails are past the one-minute wait between codes, so the only difference is the account.
+    await prisma.emailOtp.updateMany({ where: { email: signup.email }, data: { createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000) } });
+    const fresh = await register({ ...signup, email: 'someone.new@example.test' });
+    const existing = await register({ ...signup, fullName: 'Someone Else', mobile: '+441234567890' });
+    // Same status and the same body shape and values: nothing shows the account exists.
+    expect(existing.status).toBe(fresh.status);
+    expect(existing.body).toEqual(fresh.body);
     expect(await prisma.account.count()).toBe(1);
     expect((await prisma.account.findUniqueOrThrow({ where: { id: original.account.id } })).fullName).toBe(signup.fullName);
+    // The account holder is told to sign in instead; no code is sent to them.
+    const last = sent.at(-1)!;
+    expect(last.to).toBe(signup.email);
+    expect(last.text).toMatch(/already have one/);
+    expect(last.text).not.toMatch(/\b\d{6}\b/);
+    // And no code can complete it: the same answer as a wrong code.
+    const verify = await request(app).post(`${AUTH}/register/verify`).send({ email: signup.email, code: '123456' });
+    expect(verify.body.error.code).toBe('INVALID_OTP');
   });
 
   it('rejects missing name, country code, email, consent and forged verification flags', async () => {

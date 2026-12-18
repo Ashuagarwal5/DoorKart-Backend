@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { shopDayKey } from '../src/lib/time.js';
 import { binary, unzip } from './unzip.js';
-import { advance, createTestAdmin, placeTestOrder, prisma, resetDatabase, seedFixtures, signIn, type AdminAgent, type Fixtures } from './helpers.js';
+import { advance, createTestAdmin, placeTestOrder, prisma, resetDatabase, seedFixtures, signIn, type AdminAgent, type Fixtures, TEST_PASSWORD } from './helpers.js';
 
 let owner: AdminAgent;
 let helper: AdminAgent;
@@ -154,10 +154,10 @@ describe('deactivating a rider who holds cash', () => {
   it('waits until the cash is handed over', async () => {
     const o = await outWithRavi();
     await collect(o.id, ravi.id);
-    const refused = await owner.patch(`${api}/staff/${ravi.id}`).send({ isActive: false });
+    const refused = await owner.patch(`${api}/staff/${ravi.id}`).send({ currentPassword: TEST_PASSWORD, isActive: false });
     expect(refused.body.error.code).toBe('RIDER_HOLDS_CASH');
     await handover(ravi.id, o.grandTotalPaise);
-    expect((await owner.patch(`${api}/staff/${ravi.id}`).send({ isActive: false })).status).toBe(200);
+    expect((await owner.patch(`${api}/staff/${ravi.id}`).send({ currentPassword: TEST_PASSWORD, isActive: false })).status).toBe(200);
   });
 });
 

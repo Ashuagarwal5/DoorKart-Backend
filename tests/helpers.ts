@@ -11,16 +11,23 @@ import { createAccountSession } from '../src/modules/accounts/account-session.js
 export { prisma };
 
 /** The login rate limit is raised so the many sign-ins in these tests cannot lock each other out. */
-export const app = createApp({ loginRateLimit: { limit: 10_000, windowMs: 60_000 } });
+export const app = createApp({ loginRateLimit: { limit: 10_000, windowMs: 60_000, perEmailLimit: 10_000 } });
 
 export async function resetDatabase(): Promise<void> {
-  await prisma.$executeRaw`
+  // One batch transaction (no interactive-transaction time limit: TRUNCATE may wait for the previous
+  // file's connections to finish). The audit log always refuses TRUNCATE; the test database user is a
+  // superuser, so it may skip triggers for this transaction only. An application role cannot do this.
+  await prisma.$transaction([
+    prisma.$executeRaw`SET LOCAL session_replication_role = replica`,
+    prisma.$executeRaw`TRUNCATE "RateLimitBucket", "SecurityAuditEvent"`,
+    prisma.$executeRaw`
     TRUNCATE "InventoryTransaction", "OrderStatusHistory", "PaymentStatusHistory", "OrderItem", "Order", "OrderCounter",
              "Customer", "ProductImage", "Product", "Category", "DeliveryArea", "AdminSession", "AdminUser",
              "AccountSession", "Account", "EmailOtp", "Setting",
              "NotificationEvent", "NotificationTemplate", "NotificationProviderConfig", "NotificationEventSetting"
     CASCADE
-  `;
+  `,
+  ]);
 }
 
 /** A small, known catalogue. Prices are chosen so expected totals are easy to check by hand. */

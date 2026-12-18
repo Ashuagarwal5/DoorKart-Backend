@@ -293,6 +293,10 @@ const examplePublicOrder = {
 
 const examplePagination = { page: 1, limit: 20, total: 1, totalPages: 1 };
 
+const DAILY_CODE_LIMIT_NOTE =
+  'At most 20 wrong codes per email in any 24 hours, counted across all codes (asking for a new one does not reset it). ' +
+  'Past that, asking for and checking codes both answer 429 with `details.reason` = `DAILY_CODE_LIMIT`.';
+
 const exampleProfile = {
   id: 'clx9u2k4a0001abcd1234accnt',
   email: 'asha@example.com',
@@ -800,13 +804,16 @@ const paths: Record<string, Record<string, Json>> = {
   '/auth/register': {
     post: operation({
       tag: 'Auth', summary: 'Create an account', security: 'none',
-      description: 'Sends a 6-digit code to the email. Finish with `POST /auth/register/verify`.',
+      description:
+        'Sends a 6-digit code to the email. Finish with `POST /auth/register/verify`. ' +
+        'The answer is the same whether or not the email already has an account (its owner is emailed "you already have an account" instead of a code), ' +
+        'so this endpoint cannot be used to find out who has an account.',
       body: jsonBody('POST /auth/register', registrationBodySchema, {
         valid: { summary: 'New customer', value: { email: 'asha@example.com', fullName: 'Asha Sharma', mobile: '+91 98765 43210', termsAccepted: true } },
       }),
       data: { type: 'object', additionalProperties: true },
       example: { verificationRequired: true, loginRequired: false, expiresInSeconds: 600, resendInSeconds: 60 },
-      errors: [400, [409, 'ACCOUNT_EXISTS', 'An account with this email already exists. Please sign in.'], 429],
+      errors: [400, 429],
     }),
   },
   '/auth/register/verify': {
@@ -823,6 +830,7 @@ const paths: Record<string, Record<string, Json>> = {
   '/auth/email-otp/request': {
     post: operation({
       tag: 'Auth', summary: 'Email a sign-in code', security: 'none',
+      description: DAILY_CODE_LIMIT_NOTE,
       body: jsonBody('POST /auth/email-otp/request', requestOtpBody, {
         valid: { summary: 'Existing customer', value: { email: 'asha@example.com' } },
       }),
@@ -834,6 +842,7 @@ const paths: Record<string, Record<string, Json>> = {
   '/auth/email-otp/verify': {
     post: operation({
       tag: 'Auth', summary: 'Sign in with the emailed code', security: 'none',
+      description: DAILY_CODE_LIMIT_NOTE,
       body: jsonBody('POST /auth/email-otp/verify', verifyOtpBody, {
         valid: { summary: 'Code from the email', value: { email: 'asha@example.com', code: '482913' } },
       }),

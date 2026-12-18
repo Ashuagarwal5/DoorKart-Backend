@@ -28,6 +28,11 @@ function derive(purpose: string): Buffer {
   return Buffer.from(hkdfSync('sha256', masterKey(), Buffer.alloc(0), `doorkart:${purpose}`, 32));
 }
 
+/** A key for one purpose, derived from the master key (HKDF-SHA256). Throws when no master key is set. */
+export function derivedKey(purpose: string): Buffer {
+  return derive(purpose);
+}
+
 export function isSecretsKeyConfigured(): boolean {
   return env.secretsKey !== null;
 }

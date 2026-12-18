@@ -68,6 +68,15 @@ on start.
 `docker compose --env-file .env.docker down -v` deletes the database and uploads permanently.
 Never run it on production.
 
+## On a real server
+
+The defaults are for running on your own computer. Before the stack serves a real shop:
+
+1. `BACKEND_NODE_ENV=production`. The API refuses to start unless `CORS_ORIGINS` (the admin panel's https address) and `SECRETS_KEY` are set.
+2. Put the API behind an HTTPS reverse proxy on the same machine, keep `API_BIND=127.0.0.1`, and set `TRUST_PROXY_HOPS=1`.
+3. A real `POSTGRES_PASSWORD` (the local one is refused in production).
+4. Check the `[config]` line the API prints when it starts: mode, trusted proxies, allowed origins, secrets key, docs, audit retention.
+
 ## Notes
 
 - To reach the database from your machine, uncomment the `ports` lines under `db` in

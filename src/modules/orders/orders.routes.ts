@@ -12,6 +12,7 @@ import {
   trackingTokenSchema,
 } from './orders.schemas.js';
 import { cancelOrder, createOrder, getOrder } from './orders.service.js';
+import { PostgresRateLimitStore } from '../../lib/rate-limit-store.js';
 
 export const ordersRouter = Router();
 
@@ -31,6 +32,7 @@ function readTrackingToken(req: Request): string {
 const orderLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
+  store: new PostgresRateLimitStore('orders:account'),
   standardHeaders: true,
   legacyHeaders: false,
   skip: () => env.isTest,

@@ -259,7 +259,7 @@ describe('the rider app sign-in', () => {
 
     const second = { Authorization: `Bearer ${(await login('ravi@example.test')).body.data.token as string}` };
     expect((await request(app).get(`${appApi}/auth/me`).set(second)).body.data.rider.name).toBe('Ravi');
-    expect((await owner.patch(`${api}/staff/${ravi.id}`).send({ isActive: false })).status).toBe(200);
+    expect((await owner.patch(`${api}/staff/${ravi.id}`).send({ currentPassword: TEST_PASSWORD, isActive: false })).status).toBe(200);
     expect((await request(app).get(`${appApi}/today`).set(second)).status).toBe(401);
   });
 

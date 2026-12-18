@@ -78,7 +78,7 @@ describe('staff management', () => {
   it('is closed to ordinary admins', async () => {
     const agent = await signIn(PLAIN);
     expect((await agent.get(STAFF)).status).toBe(403);
-    expect((await agent.post(STAFF).send({ name: 'X', email: 'x@example.test', password: NEW_PASSWORD })).status).toBe(403);
+    expect((await agent.post(STAFF).send({ currentPassword: TEST_PASSWORD, name: 'X', email: 'x@example.test', password: NEW_PASSWORD })).status).toBe(403);
   });
 
   it('lists staff without ever returning a password hash', async () => {
@@ -94,7 +94,7 @@ describe('staff management', () => {
 
     const created = await agent
       .post(STAFF)
-      .send({ name: 'New Helper', email: 'New.Helper@Example.test', password: NEW_PASSWORD });
+      .send({ currentPassword: TEST_PASSWORD, name: 'New Helper', email: 'New.Helper@Example.test', password: NEW_PASSWORD });
     expect(created.status).toBe(201);
     expect(created.body.data).toMatchObject({ email: 'new.helper@example.test', role: 'ADMIN', isActive: true });
 
@@ -105,11 +105,11 @@ describe('staff management', () => {
 
     const duplicate = await agent
       .post(STAFF)
-      .send({ name: 'Again', email: 'new.helper@example.test', password: NEW_PASSWORD });
+      .send({ currentPassword: TEST_PASSWORD, name: 'Again', email: 'new.helper@example.test', password: NEW_PASSWORD });
     expect(duplicate.status).toBe(409);
     expect(duplicate.body.error.code).toBe('ADMIN_EXISTS');
 
-    const weak = await agent.post(STAFF).send({ name: 'Weak', email: 'weak@example.test', password: 'short' });
+    const weak = await agent.post(STAFF).send({ currentPassword: TEST_PASSWORD, name: 'Weak', email: 'weak@example.test', password: 'short' });
     expect(weak.status).toBe(400);
   });
 
@@ -118,7 +118,7 @@ describe('staff management', () => {
     const helper = await signIn(PLAIN);
     const helperRow = await prisma.adminUser.findUniqueOrThrow({ where: { email: PLAIN } });
 
-    const response = await owner.patch(`${STAFF}/${helperRow.id}`).send({ isActive: false });
+    const response = await owner.patch(`${STAFF}/${helperRow.id}`).send({ currentPassword: TEST_PASSWORD, isActive: false });
     expect(response.status).toBe(200);
     expect(response.body.data.isActive).toBe(false);
 
@@ -132,9 +132,9 @@ describe('staff management', () => {
     const owner = await signIn(SUPER);
     const self = await prisma.adminUser.findUniqueOrThrow({ where: { email: SUPER } });
 
-    const deactivate = await owner.patch(`${STAFF}/${self.id}`).send({ isActive: false });
+    const deactivate = await owner.patch(`${STAFF}/${self.id}`).send({ currentPassword: TEST_PASSWORD, isActive: false });
     expect(deactivate.status).toBe(409);
-    const demote = await owner.patch(`${STAFF}/${self.id}`).send({ role: 'ADMIN' });
+    const demote = await owner.patch(`${STAFF}/${self.id}`).send({ currentPassword: TEST_PASSWORD, role: 'ADMIN' });
     expect(demote.status).toBe(409);
     expect((await owner.get(ME)).status).toBe(200);
 
@@ -148,10 +148,10 @@ describe('staff management', () => {
     const helper = await signIn(PLAIN);
     const helperRow = await prisma.adminUser.findUniqueOrThrow({ where: { email: PLAIN } });
 
-    const weak = await owner.post(`${STAFF}/${helperRow.id}/reset-password`).send({ newPassword: 'short' });
+    const weak = await owner.post(`${STAFF}/${helperRow.id}/reset-password`).send({ currentPassword: TEST_PASSWORD, newPassword: 'short' });
     expect(weak.status).toBe(400);
 
-    const response = await owner.post(`${STAFF}/${helperRow.id}/reset-password`).send({ newPassword: NEW_PASSWORD });
+    const response = await owner.post(`${STAFF}/${helperRow.id}/reset-password`).send({ currentPassword: TEST_PASSWORD, newPassword: NEW_PASSWORD });
     expect(response.status).toBe(200);
 
     expect((await helper.get(ME)).status).toBe(401);
@@ -159,14 +159,14 @@ describe('staff management', () => {
     expect(login.status).toBe(200);
 
     const self = await prisma.adminUser.findUniqueOrThrow({ where: { email: SUPER } });
-    const own = await owner.post(`${STAFF}/${self.id}/reset-password`).send({ newPassword: NEW_PASSWORD });
+    const own = await owner.post(`${STAFF}/${self.id}/reset-password`).send({ currentPassword: TEST_PASSWORD, newPassword: NEW_PASSWORD });
     expect(own.status).toBe(409);
   });
 
   it('answers 404 for an unknown account', async () => {
     const owner = await signIn(SUPER);
     expect((await owner.patch(`${STAFF}/does-not-exist`).send({ name: 'Ghost' })).status).toBe(404);
-    expect((await owner.post(`${STAFF}/does-not-exist/reset-password`).send({ newPassword: NEW_PASSWORD })).status).toBe(404);
+    expect((await owner.post(`${STAFF}/does-not-exist/reset-password`).send({ currentPassword: TEST_PASSWORD, newPassword: NEW_PASSWORD })).status).toBe(404);
   });
 });
 
