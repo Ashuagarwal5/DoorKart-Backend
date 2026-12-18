@@ -44,6 +44,7 @@ import {
 import { createOrderBodySchema, TRACKING_TOKEN_HEADER } from '../modules/orders/orders.schemas.js';
 import { receivePaymentBody, refundAdvanceBody, reversePaymentBody } from '../modules/admin/payments/payments.schemas.js';
 import { createReturnBody, pickupsQuery, reconciliationQuery, returnActionBody, returnListQuery } from '../modules/admin/returns/returns.schemas.js';
+import { createCustomerReturnBody, quoteCustomerReturnBody, withdrawCustomerReturnBody } from '../modules/returns/customer-returns.schemas.js';
 import {
   assignBody,
   bulkAssignBody,
@@ -560,13 +561,41 @@ const schemas: Record<string, Json> = {
     properties: {
       id: { type: 'string' }, orderId: { type: 'string' },
       kind: { type: 'string', enum: ['RETURN_ONLY', 'REFUND_ONLY', 'RETURN_REFUND'] },
-      status: { type: 'string', enum: ['REQUESTED', 'APPROVED', 'REJECTED', 'COMPLETED'] },
+      status: { type: 'string', enum: ['REQUESTED', 'APPROVED', 'REJECTED', 'COMPLETED', 'WITHDRAWN'] },
       goodsStage: { type: 'string', enum: ['NOT_NEEDED', 'WAITING', 'PICKUP_SCHEDULED', 'PICKED_UP', 'RECEIVED', 'WITH_CUSTOMER'] },
       refundTiming: { type: 'string', enum: ['AT_PICKUP', 'AFTER_INSPECTION'] },
       requestedAmountPaise: { type: 'integer' }, approvedAmountPaise: { type: ['integer', 'null'] },
       refundMethod: { type: 'string', enum: ['CASH', 'UPI', 'BANK_TRANSFER', 'CARD', 'OTHER'] },
       pickupRider: { type: ['object', 'null'], properties: { id: { type: 'string' }, name: { type: 'string' } } },
       refundPaidAt: { type: ['string', 'null'], format: 'date-time' }, payoutReference: { type: ['string', 'null'] },
+      requestedBy: { type: 'string', enum: ['SHOP', 'CUSTOMER'], description: 'CUSTOMER: sent by the customer from the app.' },
+      customerReason: { type: ['string', 'null'], enum: ['DAMAGED', 'WRONG_ITEM', 'NOT_AS_DESCRIBED', 'NO_LONGER_NEEDED', 'OTHER', null] },
+      customerDetails: { type: ['string', 'null'], description: 'The customer\'s own words, for customer requests.' },
+      customerRejectionReason: { type: ['string', 'null'], description: 'What the customer was told when the case was rejected. The staff note stays private.' },
+      withdrawnAt: { type: ['string', 'null'], format: 'date-time' },
+      deliveryRefundPaise: { type: 'integer', description: 'Part of the requested amount that is the order\'s delivery charge (refunded at most once per order).' },
+    },
+  },
+  CustomerReturnCase: {
+    type: 'object',
+    description: 'A return case as the customer sees it. Never carries staff names, staff notes, payout references or rider details.',
+    properties: {
+      id: { type: 'string' }, reference: { type: 'string', example: 'RT-4F2A9C' },
+      status: { type: 'string', enum: ['REQUESTED', 'APPROVED', 'REJECTED', 'COMPLETED', 'WITHDRAWN'] },
+      kind: { type: 'string', enum: ['RETURN_ONLY', 'REFUND_ONLY', 'RETURN_REFUND'] },
+      requestedBy: { type: 'string', enum: ['SHOP', 'CUSTOMER'], description: 'SHOP: opened by the shop for the customer.' },
+      reason: { type: ['string', 'null'], enum: ['DAMAGED', 'WRONG_ITEM', 'NOT_AS_DESCRIBED', 'NO_LONGER_NEEDED', 'OTHER', null] },
+      details: { type: ['string', 'null'] },
+      requestedAmountPaise: money('Refund asked for (worked out by the server)'),
+      approvedAmountPaise: { type: ['integer', 'null'], description: 'Refund the shop approved, in paise; null until approved.' },
+      refundTiming: { type: ['string', 'null'], enum: ['AT_PICKUP', 'AFTER_INSPECTION', null] },
+      refundPaidPaise: { type: ['integer', 'null'] }, refundPaidAt: { type: ['string', 'null'], format: 'date-time' },
+      goodsStage: { type: 'string', enum: ['NOT_NEEDED', 'WAITING', 'PICKUP_SCHEDULED', 'PICKED_UP', 'RECEIVED'] },
+      pickupDate: { type: ['string', 'null'], description: 'Shop day (YYYY-MM-DD) of the planned pickup.' }, pickupSlot: { type: ['string', 'null'] },
+      rejectionReason: { type: ['string', 'null'], description: 'Why the shop said no, as written for the customer.' },
+      canWithdraw: { type: 'boolean' },
+      items: { type: 'array', items: { type: 'object', properties: { orderItemId: { type: 'string' }, productName: { type: 'string' }, packLabel: { type: ['string', 'null'] }, productImage: { type: ['string', 'null'] }, quantity: { type: 'integer' }, receivedQuantity: { type: ['integer', 'null'] } } } },
+      createdAt: { type: 'string', format: 'date-time' }, withdrawnAt: { type: ['string', 'null'], format: 'date-time' },
     },
   },
   RiderSummary: {
@@ -712,6 +741,15 @@ const exampleReturnCase = {
   requestedAmountPaise: 10500, approvedAmountPaise: 10500, refundTiming: 'AT_PICKUP', goodsStage: 'PICKUP_SCHEDULED',
   pickupScheduledFor: NOW, pickupSlot: '4-6 pm', pickupAssigneeName: 'Ravi Kumar', pickupAttempts: 0, pickupRider: { id: RIDER_ID, name: 'Ravi Kumar' },
   pickedUpAt: null, refundPaidAt: null, refundMethod: 'CASH', payoutReference: null, createdAt: NOW, updatedAt: NOW,
+};
+
+const exampleCustomerReturn = {
+  id: RETURN_ID, reference: 'RT-1234RC', status: 'REQUESTED', kind: 'RETURN_REFUND', requestedBy: 'CUSTOMER', reason: 'DAMAGED', details: 'The lid is cracked.',
+  requestedAmountPaise: 10500, approvedAmountPaise: null, refundTiming: null, refundPaidPaise: null, refundPaidAt: null,
+  goodsStage: 'WAITING', pickupDate: null, pickupSlot: null, pickedUpAt: null, receivedAt: null, rejectionReason: null,
+  createdAt: NOW, approvedAt: null, rejectedAt: null, withdrawnAt: null, completedAt: null,
+  items: [{ orderItemId: 'clx9i2k4a0001abcd1234item00', productName: 'Pencil Box', packLabel: null, productImage: null, quantity: 1, receivedQuantity: null }],
+  canWithdraw: true,
 };
 
 const idParam = (what: string, example: string) => pathParam('id', `${what} id`, example);
@@ -947,6 +985,61 @@ const paths: Record<string, Record<string, Json>> = {
     get: operation({
       tag: 'Account', summary: 'One of my orders', security: 'account', parameters: [orderNumberParam],
       data: ref('Order'), example: examplePublicOrder, errors: [400, 401, 404],
+    }),
+  },
+  '/account/orders/{orderNumber}/returns': {
+    get: operation({
+      tag: 'Account', summary: 'Can I return items from this order? And my return cases on it', security: 'account', parameters: [orderNumberParam],
+      description: [
+        'For a delivered, fully paid order placed with this account. `eligibility.canRequest` says whether a request can be sent now; otherwise `blockedReason` says why (RETURNS_OFF, NOT_DELIVERED, NOT_PAID, WINDOW_CLOSED, RETURN_OPEN, NOTHING_RETURNABLE) and `message` says it in words.',
+        'Requests are open until the end of the shop day `windowDays` after the day of delivery (`lastDay`, IST). Each line shows how many units can still be returned: products marked not returnable when they were bought show 0.',
+        'Cases opened by the shop are listed too, without the shop\'s internal reason.',
+      ].join('\n\n'),
+      data: { type: 'object', properties: { orderNumber: { type: 'string' }, eligibility: { type: 'object', additionalProperties: true }, cases: { type: 'array', items: ref('CustomerReturnCase') } } },
+      example: {
+        orderNumber: ORDER_NUMBER,
+        eligibility: { canRequest: true, blockedReason: null, message: null, windowDays: 7, lastDay: '2026-11-11', closesAt: '2026-11-11T18:30:00.000Z',
+          items: [{ orderItemId: 'clx9i2k4a0001abcd1234item00', productName: 'Pencil Box', packLabel: null, productImage: null, unitPricePaise: 10500, purchasedQuantity: 2, alreadyReturnedQuantity: 0, isReturnable: true, returnableQuantity: 2 }] },
+        cases: [],
+      },
+      errors: [400, 401, [404, 'ORDER_NOT_FOUND', 'This order could not be found.']],
+    }),
+    post: operation({
+      tag: 'Account', summary: 'Ask to return items for a refund', security: 'account', parameters: [orderNumberParam], status: 201, okDescription: 'Created',
+      description: [
+        'Opens a return case for the shop to review. Nothing else happens yet: no stock moves and no money is refunded until the shop approves, collects the items and pays.',
+        'The refund asked for is worked out by the server from the purchase prices, the order discount, earlier refunds and the units chosen; the delivery charge is included only when the whole order comes back, once. The shop may approve less after checking the items.',
+        'Sending the same `clientRequestId` again returns the first case (200, header `Idempotent-Replayed: true`). Up to 10 new requests per account per day. A reason of OTHER needs `details`.',
+      ].join('\n\n'),
+      body: jsonBody('POST /account/orders/{orderNumber}/returns', createCustomerReturnBody, {
+        damaged: { summary: 'One damaged item', value: { clientRequestId: REQUEST_ID, items: [{ orderItemId: 'clx9i2k4a0001abcd1234item00', quantity: 1 }], reason: 'DAMAGED', details: 'The lid is cracked.' } },
+        other: { summary: 'Other reason, with details', value: { clientRequestId: REQUEST_ID, items: [{ orderItemId: 'clx9i2k4a0001abcd1234item00', quantity: 2 }], reason: 'OTHER', details: 'Bought two by mistake.' } },
+      }),
+      data: ref('CustomerReturnCase'), example: exampleCustomerReturn,
+      errors: [400, 401, [404, 'ORDER_NOT_FOUND', 'This order could not be found.'], [409, 'RETURN_ALREADY_OPEN', 'A return for this order is already in progress.'], [422, 'RETURN_NOT_ELIGIBLE', 'The time to ask for a return for this order has passed. Please call the shop if something is wrong.'], 429],
+    }),
+  },
+  '/account/orders/{orderNumber}/returns/quote': {
+    post: operation({
+      tag: 'Account', summary: 'What a return of these items would ask for', security: 'account', parameters: [orderNumberParam],
+      description: 'Changes nothing. The same calculation as sending the request; the shop confirms the final amount after checking the items.',
+      body: jsonBody('POST /account/orders/{orderNumber}/returns/quote', quoteCustomerReturnBody, {
+        one: { summary: 'One unit of one item', value: { items: [{ orderItemId: 'clx9i2k4a0001abcd1234item00', quantity: 1 }] } },
+      }),
+      data: { type: 'object', properties: { itemsPaise: money('Returned items after their share of the discount'), deliveryPaise: money('Delivery charge, when the whole order comes back'), refundPaise: money('Refund that would be asked for'), limitedByPaid: { type: 'boolean' } } },
+      example: { itemsPaise: 10500, deliveryPaise: 0, refundPaise: 10500, limitedByPaid: false },
+      errors: [400, 401, 404, 409, [422, 'ITEM_NOT_RETURNABLE', 'Gift Card cannot be returned from the app. Please call the shop.']],
+    }),
+  },
+  '/account/orders/{orderNumber}/returns/{caseId}/withdraw': {
+    post: operation({
+      tag: 'Account', summary: 'Withdraw my return request', security: 'account', parameters: [orderNumberParam, pathParam('caseId', 'Return case id', RETURN_ID)],
+      description: 'Only my own request, and only while the shop has not decided (status REQUESTED). The units become returnable again. Retrying with the same `requestId` returns the same result.',
+      body: jsonBody('POST /account/orders/{orderNumber}/returns/{caseId}/withdraw', withdrawCustomerReturnBody, {
+        withdraw: { summary: 'Withdraw', value: { requestId: REQUEST_ID } },
+      }),
+      data: ref('CustomerReturnCase'), example: { ...exampleCustomerReturn, status: 'WITHDRAWN', withdrawnAt: NOW, canWithdraw: false },
+      errors: [400, 401, [404, 'RETURN_NOT_FOUND', 'This return could not be found.'], [409, 'RETURN_CANNOT_BE_WITHDRAWN', 'The shop has already decided on this request, so it can no longer be withdrawn. Please call the shop.']],
     }),
   },
   '/account/orders/{orderNumber}/cancel': {
@@ -1325,7 +1418,7 @@ const paths: Record<string, Record<string, Json>> = {
     }),
   },
   '/admin/returns/summary': {
-    get: operation({ tag: 'Admin: Returns', summary: 'Counts and money owed for the Returns page', security: 'admin', data: { type: 'object', additionalProperties: true }, example: { total: 3, requested: 1, approved: 1, completed: 1, rejected: 0, awaitingPayoutPaise: 10500, refundedPaise: 5000, waitingPickup: 1, pickupsDue: 1, notSellableUnits: 0 }, errors: [401] }),
+    get: operation({ tag: 'Admin: Returns', summary: 'Counts and money owed for the Returns page', security: 'admin', data: { type: 'object', additionalProperties: true }, example: { total: 3, requested: 1, approved: 1, completed: 1, rejected: 0, withdrawn: 0, customerRequests: 1, awaitingPayoutPaise: 10500, refundedPaise: 5000, waitingPickup: 1, pickupsDue: 1, notSellableUnits: 0 }, errors: [401] }),
   },
   '/admin/returns/pickups': {
     get: operation({
@@ -1361,6 +1454,7 @@ const paths: Record<string, Record<string, Json>> = {
         schedule: { summary: 'Schedule the pickup with a rider', value: { requestId: REQUEST_ID, note: 'Customer free after 4 pm', action: 'SCHEDULE_PICKUP', pickupDate: '2026-11-05', pickupSlot: '4-6 pm', riderId: RIDER_ID } },
         pickUp: { summary: 'Picked up, refund paid at the door', value: { requestId: REQUEST_ID, note: 'Box opened, all parts there', action: 'PICK_UP', payoutReference: 'DOOR-41' } },
         payRefund: { summary: 'Refund paid later by UPI', value: { requestId: REQUEST_ID, note: 'Paid after inspection', action: 'PAY_REFUND', payoutReference: 'UPI-REF-8822', method: 'UPI' } },
+        reject: { summary: 'Reject, with a reason for the customer', value: { requestId: REQUEST_ID, note: 'Seal broken, used. Checked photos on WhatsApp.', action: 'REJECT', customerReason: 'The item was used, so it cannot be returned.' } },
       }),
       data: ref('ReturnCase'), example: { ...exampleReturnCase, goodsStage: 'PICKED_UP', refundPaidAt: NOW, payoutReference: 'DOOR-41' },
       errors: [400, 401, 404, [409, 'RETURN_NOT_ALLOWED', 'This refund is paid at the door: record the receipt number of the cash handed back.'], 422],
@@ -1528,7 +1622,7 @@ const TAGS: [string, string][] = [
   ['System', 'Liveness and database check.'],
   ['Catalog', 'Public, read-only storefront data: categories, products, delivery areas. No sign-in needed.'],
   ['Auth', 'Customer sign-in: email code, Google, registration. Returns a bearer token.'],
-  ['Account', 'The signed-in customer: profile, saved addresses and order history.'],
+  ['Account', 'The signed-in customer: profile, saved addresses, order history and return requests.'],
   ['Orders', 'Place a Cash on Delivery order and track it.'],
   ['Admin: Auth', 'Admin panel sign-in (cookie session).'],
   ['Admin: Dashboard', 'Today\'s numbers for the shop owner.'],

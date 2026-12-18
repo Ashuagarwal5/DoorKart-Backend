@@ -26,7 +26,7 @@ export function cancelledBy(orderStatus: string, history: HistoryEntry[]): Cance
 }
 
 interface ReturnLike {
-  status: 'REQUESTED' | 'APPROVED' | 'REJECTED' | 'COMPLETED';
+  status: 'REQUESTED' | 'APPROVED' | 'REJECTED' | 'COMPLETED' | 'WITHDRAWN';
   kind: 'RETURN_ONLY' | 'REFUND_ONLY' | 'RETURN_REFUND';
   approvedAmountPaise: number | null;
   /** When the cash refund was handed back (at the door or at the shop); null while still owed. */
@@ -39,9 +39,11 @@ export function returnSummary(cases: ReturnLike[]) {
   const requested = count('REQUESTED');
   const approved = count('APPROVED');
   const completed = count('COMPLETED');
+  const rejected = count('REJECTED');
   const refundedPaise = cases.filter((row) => row.refundPaidAt).reduce((sum, row) => sum + (row.approvedAmountPaise ?? 0), 0);
   const awaitingPayoutPaise = cases.filter((row) => row.status === 'APPROVED' && !row.refundPaidAt).reduce((sum, row) => sum + (row.approvedAmountPaise ?? 0), 0);
   // The one state worth a badge: what still needs the shop, then what happened.
-  const state = requested > 0 ? 'REQUESTED' : approved > 0 ? 'APPROVED' : completed > 0 ? 'COMPLETED' : cases.length > 0 ? 'REJECTED' : null;
+  // A request the customer withdrew is the last thing worth showing: nothing was decided.
+  const state = requested > 0 ? 'REQUESTED' : approved > 0 ? 'APPROVED' : completed > 0 ? 'COMPLETED' : rejected > 0 ? 'REJECTED' : cases.length > 0 ? 'WITHDRAWN' : null;
   return { total: cases.length, requested, approved, completed, refundedPaise, awaitingPayoutPaise, state };
 }

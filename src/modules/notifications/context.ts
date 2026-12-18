@@ -47,6 +47,8 @@ export type NotificationContext = {
     /** Planned pickup day (ISO instant of the shop day's start) and optional time slot, when one is scheduled. */
     pickupDate?: string | null;
     pickupSlot?: string | null;
+    /** For a rejection: what the shop wrote for the customer. Staff notes are never part of a context. */
+    rejectionReason?: string | null;
   };
   productId?: string;
   /** A customer's own review, for review moderation events. */

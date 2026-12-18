@@ -21,6 +21,7 @@ import { healthRouter } from './modules/health/health.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
 import { publicReviewsRouter } from './modules/reviews/reviews.routes.js';
 import { TRACKING_TOKEN_HEADER } from './modules/orders/orders.schemas.js';
+import { createAccountReturnsRouter, DEFAULT_RETURN_REQUEST_RATE_LIMIT } from './modules/returns/customer-returns.routes.js';
 
 const API_PREFIX = '/api/v1';
 
@@ -31,6 +32,8 @@ export type AppOptions = {
   catalogRateLimit?: WindowLimit | null;
   /** Failed tracking-link lookups, per address, in the database. Null switches it off. Default: 30 per 15 minutes (off in tests). */
   trackingRateLimit?: WindowLimit | null;
+  /** New customer return requests, per account, in the database. Null switches it off. Default: 10 a day (off in tests). */
+  returnRequestRateLimit?: WindowLimit | null;
 };
 
 export function createApp(options: AppOptions = {}): Express {
@@ -97,6 +100,10 @@ export function createApp(options: AppOptions = {}): Express {
   app.use(API_PREFIX, publicReviewsRouter);
   app.use(API_PREFIX, ordersRouter);
   app.use(`${API_PREFIX}/auth`, authRouter);
+  // Return requests first: only their own paths match, everything else under /account goes on to accountRouter.
+  const returnRequestLimit =
+    options.returnRequestRateLimit !== undefined ? options.returnRequestRateLimit : env.isTest ? null : DEFAULT_RETURN_REQUEST_RATE_LIMIT;
+  app.use(`${API_PREFIX}/account`, createAccountReturnsRouter(returnRequestLimit));
   app.use(`${API_PREFIX}/account`, accountRouter);
   // One set of sign-in limits for every door staff sign in through.
   const loginRateLimit = options.loginRateLimit ?? DEFAULT_LOGIN_RATE_LIMIT;

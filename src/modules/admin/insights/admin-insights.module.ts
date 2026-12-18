@@ -95,7 +95,7 @@ export async function getShopInsights(query: z.infer<typeof querySchema>, now: D
           },
         },
         statusHistory: { select: { status: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } },
-        returnCases: { where: { status: { not: 'REJECTED' } }, select: { items: { select: { quantity: true, orderItem: { select: { productId: true } } } } } },
+        returnCases: { where: { status: { notIn: ['REJECTED', 'WITHDRAWN'] } }, select: { items: { select: { quantity: true, orderItem: { select: { productId: true } } } } } },
       },
     }),
     // A customer's record over all time: whether they are reliable must not depend on the dates chosen.
@@ -107,7 +107,7 @@ export async function getShopInsights(query: z.infer<typeof querySchema>, now: D
           select: {
             createdAt: true, orderStatus: true, grandTotalPaise: true,
             statusHistory: { select: { status: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } },
-            returnCases: { where: { status: { not: 'REJECTED' } }, select: { id: true } },
+            returnCases: { where: { status: { notIn: ['REJECTED', 'WITHDRAWN'] } }, select: { id: true } },
           },
         },
       },

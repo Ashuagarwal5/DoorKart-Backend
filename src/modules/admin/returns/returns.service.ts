@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { Prisma } from '../../../generated/prisma/client.js';
 import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { prisma, type TransactionClient } from '../../../lib/prisma.js';
@@ -10,17 +9,12 @@ import { EVENT_KEYS, type EventKey } from '../../notifications/events.js';
 import { netCashBetween } from '../payments/payments.service.js';
 import { activeRider, assignPickupInTx } from '../riders/riders.service.js';
 import { recordRefundPaidInTx } from '../riders/rider-cash.service.js';
+import {
+  caseInclude as include, checkReturnItems, fail, fingerprint, GOODS_WITH_CUSTOMER, hasOpenCase, insertReturnCase, lockOrder, orderSelect,
+  moneySummary, purchasedLines, recordReturnEvent, staffActor, translateConflict, type CaseRow as Case, type OrderRow,
+} from '../../returns/return-cases.js';
 import type { CreateReturnInput, PickupsQuery, ReturnActionInput, ReturnListQuery } from './returns.schemas.js';
 
-// The delivery address snapshot is included so a pickup can be planned from the case alone.
-const orderSelect = { id: true, orderNumber: true, customerId: true, customerName: true, customerPhone: true, grandTotalPaise: true, orderStatus: true, paymentStatus: true, paymentMethod: true, deliveredAt: true, paymentCollectedAt: true, amountPaidPaise: true, addressLine1: true, addressLine2: true, area: true, landmark: true, city: true, pincode: true } satisfies Prisma.OrderSelect;
-const include = { order: { select: orderSelect }, pickupRider: { select: { id: true, name: true } }, items: { include: { components: true, orderItem: { select: { productId: true, productName: true, sku: true, packLabel: true, quantity: true, unitPricePaise: true } } }, orderBy: { id: 'asc' } }, events: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } } satisfies Prisma.ReturnCaseInclude;
-type Case = Prisma.ReturnCaseGetPayload<{ include: typeof include }>;
-type OrderRow = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;
-const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const fail = (message: string) => conflict('RETURN_CONFLICT', message);
-/** Goods stages in which the product is still with the customer. */
-const GOODS_WITH_CUSTOMER = ['WAITING', 'PICKUP_SCHEDULED'] as const;
 const FUTURE_GRACE_MS = 5 * 60_000;
 
 function dto(row: Case) {
@@ -35,31 +29,14 @@ function dto(row: Case) {
     pickupAttempts: row.pickupAttempts, pickedUpAt: row.pickedUpAt, pickedUpByName: row.pickedUpByName,
     refundPaidAt: row.refundPaidAt, refundPaidByName: row.refundPaidByName, refundMethod: row.refundMethod,
     pickupRider: row.pickupRider,
+    // Who opened it, and the customer's own words when the customer asked in the app.
+    requestedBy: row.requestedBy, customerReason: row.customerReason, customerDetails: row.customerDetails,
+    customerRejectionReason: row.customerRejectionReason, withdrawnAt: row.withdrawnAt, deliveryRefundPaise: row.deliveryRefundPaise,
     order: row.order, items: row.items,
-    events: row.events.map(event => ({ id: event.id, caseId: event.caseId, action: event.action,
+    events: row.events.map(event => ({ id: event.id, caseId: event.caseId, action: event.action, actor: event.actor,
       adminId: event.adminId, adminName: event.adminName, performedByName: event.performedByName, performedAt: event.performedAt,
       note: event.note, details: event.details, createdAt: event.createdAt })),
   };
-}
-async function lockOrder(tx: TransactionClient, id: string) {
-  await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${id} FOR UPDATE`;
-  const order = await tx.order.findUnique({ where: { id }, select: orderSelect });
-  if (!order) throw notFound('ORDER_NOT_FOUND', 'This order does not exist.');
-  if (order.orderStatus !== 'DELIVERED' || !order.deliveredAt || order.paymentMethod !== 'COD') throw unprocessable('RETURN_NOT_ALLOWED', 'Only delivered COD orders are eligible.');
-  return order;
-}
-/**
- * Cash position of one order. A refund counts as paid from `refundPaidAt` (at the door or at the shop),
- * not from case completion, so a doorstep refund is never shown as still owed.
- */
-async function moneySummary(tx: TransactionClient, order: OrderRow) {
-  const paid = await tx.returnCase.aggregate({ where: { orderId: order.id, refundPaidAt: { not: null } }, _sum: { approvedAmountPaise: true } });
-  const owed = await tx.returnCase.aggregate({ where: { orderId: order.id, status: 'APPROVED', refundPaidAt: null }, _sum: { approvedAmountPaise: true } });
-  const completedRefundPaise = paid._sum.approvedAmountPaise ?? 0;
-  const approvedAwaitingPaise = owed._sum.approvedAmountPaise ?? 0;
-  // What the customer actually paid, by any method (cash at the door, an advance by UPI, ...).
-  const collectedPaise = order.amountPaidPaise;
-  return { collectedPaise, completedRefundPaise, approvedAwaitingPaise, remainingRefundablePaise: Math.max(0, collectedPaise - completedRefundPaise - approvedAwaitingPaise), netCashRetainedPaise: collectedPaise - completedRefundPaise };
 }
 /** Paying `amount` (already counted as owed on this order) must stay within the cash actually collected. */
 async function assertPayable(tx: TransactionClient, order: OrderRow, amount: number) {
@@ -78,21 +55,8 @@ function performed(input: { performedByName?: string; performedAt?: Date }, admi
   if (row.order.deliveredAt && at < row.order.deliveredAt) throw unprocessable('RETURN_INVALID_TIME', 'This cannot have happened before the order was delivered.');
   return { name: input.performedByName ?? admin.name, at };
 }
-async function audit(tx: TransactionClient, caseId: string, requestId: string, hash: string, action: string, note: string, admin: AdminContext, details: Prisma.InputJsonObject, by?: Performed) {
-  const event = await tx.returnCaseEvent.create({ data: { caseId, requestId, requestFingerprint: hash, action, note, adminId: admin.id, adminName: admin.name, performedByName: by?.name ?? null, performedAt: by?.at ?? null, details } });
-  return event.id;
-}
-function translateConflict(error: unknown): never {
-  if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') throw fail('This request, open case or payout reference already exists. Refresh before retrying.');
-  throw error;
-}
-/**
- * Units of an order line already in a return. A case whose goods were inspected counts what actually came
- * back, so units the customer kept can still be returned in a later case.
- */
-async function unitsAlreadyReturned(tx: TransactionClient, orderItemId: string) {
-  const rows = await tx.returnCaseItem.findMany({ where: { orderItemId, case: { status: { not: 'REJECTED' } } }, select: { quantity: true, receivedQuantity: true, case: { select: { receivedAt: true } } } });
-  return rows.reduce((sum, row) => sum + (row.case.receivedAt ? row.receivedQuantity : row.quantity), 0);
+function audit(tx: TransactionClient, caseId: string, requestId: string, hash: string, action: string, note: string, admin: AdminContext, details: Prisma.InputJsonObject, by?: Performed) {
+  return recordReturnEvent(tx, { caseId, requestId, hash, action, note, actor: staffActor(admin), details, performedByName: by?.name, performedAt: by?.at });
 }
 function requireGoodsWithCustomer(row: Case) {
   if (row.status !== 'APPROVED' || row.kind === 'REFUND_ONLY' || !(GOODS_WITH_CUSTOMER as readonly string[]).includes(row.goodsStage)) throw fail('Only an approved return whose goods are still with the customer can be picked up.');
@@ -109,26 +73,18 @@ export async function createReturn(input: CreateReturnInput, admin: AdminContext
         if (prior.requestFingerprint !== hash) throw conflict('IDEMPOTENCY_CONFLICT', 'This retry key was already used for a different return request.');
         return dto(prior);
       }
-      if (await tx.returnCase.findFirst({ where: { orderId: order.id, status: { in: ['REQUESTED','APPROVED'] } }, select: { id: true } })) throw fail('Finish or reject the existing open case before recording another.');
+      if (await hasOpenCase(tx, order.id)) throw fail('Finish or reject the existing open case before recording another.');
       const summary = await moneySummary(tx, order);
       // An unpaid delivered order may have a request, but approval/payment require collection.
       if (input.requestedAmountPaise > order.grandTotalPaise - summary.completedRefundPaise) throw unprocessable('REFUND_LIMIT_EXCEEDED', 'The requested refund exceeds the remaining order value.');
-      const purchased = await tx.orderItem.findMany({ where: { orderId: order.id }, include: { components: true } });
-      for (const item of items) {
-        const line = purchased.find(p => p.id === item.orderItemId);
-        if (!line) throw unprocessable('RETURN_NOT_ALLOWED', 'Return items must belong to this order.');
-        if (item.quantity + await unitsAlreadyReturned(tx, line.id) > line.quantity) throw unprocessable('RETURN_NOT_ALLOWED', 'Return quantities exceed the purchased quantity remaining after previous returns.');
-      }
-      const row = await tx.returnCase.create({ data: { orderId: order.id, clientRequestId: input.clientRequestId, requestFingerprint: hash, kind: input.kind, goodsStage: input.kind === 'REFUND_ONLY' ? 'NOT_NEEDED' : 'WAITING', reason: input.reason, requestedAmountPaise: input.requestedAmountPaise, items: { create: items.map(item => {
-        const line=purchased.find(p => p.id===item.orderItemId)!;
-        const components=line.components.length ? line.components : [{productId:line.productId,productName:line.productName,unitsPerPack:1}];
-        return {...item,components:{create:components.map(c => ({productId:c.productId,productName:c.productName,quantity:c.unitsPerPack*item.quantity}))}};
-      }) } } });
-      const auditId = await audit(tx, row.id, input.clientRequestId, hash, 'REQUEST', input.reason, admin, { requestedAmountPaise: input.requestedAmountPaise, kind: input.kind });
-      await emitReturnEvents(tx, order.id, auditId, [EVENT_KEYS.RETURN_REQUESTED], {
-        caseId: row.id, status: 'REQUESTED', amountPaise: input.requestedAmountPaise, reference: null, kind: input.kind,
+      // Staff may include items the customer could not return themselves (not returnable): an exception is theirs to make.
+      const purchased = await purchasedLines(tx, order.id);
+      checkReturnItems(purchased, items);
+      const caseId = await insertReturnCase(tx, order, purchased, {
+        clientRequestId: input.clientRequestId, hash, kind: input.kind, reason: input.reason, requestedAmountPaise: input.requestedAmountPaise,
+        items, actor: staffActor(admin),
       });
-      return dto(await tx.returnCase.findUniqueOrThrow({ where: { id: row.id }, include }));
+      return dto(await tx.returnCase.findUniqueOrThrow({ where: { id: caseId }, include }));
     });
   } catch (error) { return translateConflict(error); }
 }
@@ -177,7 +133,8 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
         case 'REJECT':
           // Once the goods have left the customer, the shop lowers the refund at inspection instead.
           if (!['REQUESTED','APPROVED'].includes(row.status) || !(['NOT_NEEDED', ...GOODS_WITH_CUSTOMER] as string[]).includes(row.goodsStage) || row.refundPaidAt) throw fail('Only an open case whose goods have not been picked up can be rejected. After pickup, lower the refund at inspection instead.');
-          await tx.returnCase.update({ where: { id }, data: { status: 'REJECTED', rejectedAt: now } });
+          await tx.returnCase.update({ where: { id }, data: { status: 'REJECTED', rejectedAt: now, customerRejectionReason: input.customerReason ?? null } });
+          details = input.customerReason ? { customerReason: input.customerReason } : {};
           keys = [EVENT_KEYS.RETURN_REJECTED]; eventAmount = row.requestedAmountPaise; break;
         case 'SCHEDULE_PICKUP': {
           requireGoodsWithCustomer(row);
@@ -292,11 +249,11 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
         }
       }
       const auditId = await audit(tx, id, input.requestId, hash, input.action, input.note, admin, details, by);
-      const after = await tx.returnCase.findUniqueOrThrow({ where: { id }, select: { status: true, kind: true, goodsStage: true, approvedAmountPaise: true, refundPaidAt: true, payoutReference: true, pickupScheduledFor: true, pickupSlot: true } });
+      const after = await tx.returnCase.findUniqueOrThrow({ where: { id }, select: { status: true, kind: true, goodsStage: true, approvedAmountPaise: true, refundPaidAt: true, payoutReference: true, pickupScheduledFor: true, pickupSlot: true, customerRejectionReason: true } });
       if (keys.length) {
         await emitReturnEvents(tx, order.id, auditId, keys, {
           caseId: id, status: after.status, amountPaise: eventAmount, reference, kind: row.kind,
-          pickupDate: after.pickupScheduledFor, pickupSlot: after.pickupSlot,
+          pickupDate: after.pickupScheduledFor, pickupSlot: after.pickupSlot, rejectionReason: after.customerRejectionReason,
         });
       }
       const goodsDone = after.kind === 'REFUND_ONLY' || after.goodsStage === 'RECEIVED';
@@ -320,14 +277,14 @@ export async function getReturn(id: string) {
   return dto(row);
 }
 export async function listReturns(query: ReturnListQuery) {
-  const where: Prisma.ReturnCaseWhereInput = { ...(query.status ? { status: query.status } : {}), ...(query.kind ? { kind: query.kind } : {}), ...(query.goodsStage === 'WITH_CUSTOMER' ? { goodsStage: { in: [...GOODS_WITH_CUSTOMER] } } : query.goodsStage ? { goodsStage: query.goodsStage } : {}), ...(query.search ? { OR: [{ reason: { contains: query.search, mode: 'insensitive' } }, { order: { orderNumber: { contains: query.search, mode: 'insensitive' } } }, { order: { customerName: { contains: query.search, mode: 'insensitive' } } }, { payoutReference: { contains: query.search, mode: 'insensitive' } }] } : {}) };
+  const where: Prisma.ReturnCaseWhereInput = { ...(query.status ? { status: query.status } : {}), ...(query.kind ? { kind: query.kind } : {}), ...(query.requestedBy ? { requestedBy: query.requestedBy } : {}), ...(query.goodsStage === 'WITH_CUSTOMER' ? { goodsStage: { in: [...GOODS_WITH_CUSTOMER] } } : query.goodsStage ? { goodsStage: query.goodsStage } : {}), ...(query.search ? { OR: [{ reason: { contains: query.search, mode: 'insensitive' } }, { order: { orderNumber: { contains: query.search, mode: 'insensitive' } } }, { order: { customerName: { contains: query.search, mode: 'insensitive' } } }, { payoutReference: { contains: query.search, mode: 'insensitive' } }] } : {}) };
   const [total, rows] = await prisma.$transaction([prisma.returnCase.count({ where }), prisma.returnCase.findMany({ where, include, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], ...pageArgs(query) })]);
   return pageResult(rows.map(dto), total, query);
 }
 /** Counts and money for the returns page headline tiles: what needs the shop, and what has been paid back. */
 export async function returnsSummary() {
   const today = shopDayRange(new Date());
-  const [counts, owed, paid, waitingPickup, pickupsDue, inspected] = await Promise.all([
+  const [counts, owed, paid, waitingPickup, pickupsDue, inspected, customerRequests] = await Promise.all([
     prisma.returnCase.groupBy({ by: ['status'], _count: { _all: true } }),
     prisma.returnCase.aggregate({ where: { status: 'APPROVED', refundPaidAt: null }, _sum: { approvedAmountPaise: true } }),
     prisma.returnCase.aggregate({ where: { refundPaidAt: { not: null } }, _sum: { approvedAmountPaise: true } }),
@@ -335,6 +292,8 @@ export async function returnsSummary() {
     // Due today, plus earlier pickups nobody marked as done or missed.
     prisma.returnCase.count({ where: { status: 'APPROVED', goodsStage: 'PICKUP_SCHEDULED', pickupScheduledFor: { lt: today.end } } }),
     prisma.returnCaseItem.aggregate({ where: { case: { receivedAt: { not: null } } }, _sum: { receivedQuantity: true, sellableQuantity: true } }),
+    // Requests customers sent from the app that still wait for the shop's decision.
+    prisma.returnCase.count({ where: { status: 'REQUESTED', requestedBy: 'CUSTOMER' } }),
   ]);
   const count = (status: string) => counts.find((row) => row.status === status)?._count._all ?? 0;
   return {
@@ -343,6 +302,8 @@ export async function returnsSummary() {
     approved: count('APPROVED'),
     completed: count('COMPLETED'),
     rejected: count('REJECTED'),
+    withdrawn: count('WITHDRAWN'),
+    customerRequests,
     awaitingPayoutPaise: owed._sum.approvedAmountPaise ?? 0,
     refundedPaise: paid._sum.approvedAmountPaise ?? 0,
     waitingPickup,
@@ -363,7 +324,7 @@ export async function returnPickups(query: PickupsQuery) {
 }
 export async function orderReturns(orderId: string) {
   return prisma.$transaction(async tx => {
-    const order = await tx.order.findUnique({ where: { id: orderId }, select: { ...orderSelect, items: { select: { id: true, productName: true, packLabel: true, quantity: true, unitPricePaise: true, components: true } } } });
+    const order = await tx.order.findUnique({ where: { id: orderId }, select: { ...orderSelect, items: { select: { id: true, productName: true, packLabel: true, quantity: true, unitPricePaise: true, isReturnable: true, components: true } } } });
     if (!order) throw notFound('ORDER_NOT_FOUND', 'This order does not exist.');
     const cases = await tx.returnCase.findMany({ where: { orderId }, include, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] });
     return { order, summary: await moneySummary(tx, order), cases: cases.map(dto) };

@@ -261,7 +261,7 @@ export const VARIABLES: VariableDefinition[] = [
     resolve: (c) => (c.return ? `RT-${c.return.id.slice(-6).toUpperCase()}` : null),
   },
   {
-    key: 'return_status', label: 'Return status', description: 'Requested, Approved, Rejected or Completed.',
+    key: 'return_status', label: 'Return status', description: 'Requested, Approved, Rejected, Completed or Withdrawn.',
     group: 'return', type: 'text', fallback: '', sample: 'Approved',
     resolve: (c) => (c.return ? returnStatusLabel(c.return.status) : null),
   },
@@ -294,6 +294,11 @@ export const VARIABLES: VariableDefinition[] = [
     key: 'refund_status', label: 'Refund status', description: 'Requested, Approved, Refunded, Rejected or No refund due.',
     group: 'return', type: 'text', fallback: '', sample: 'Refunded',
     resolve: (c) => refundStatus(c),
+  },
+  {
+    key: 'return_rejection_reason', label: 'Rejection reason', description: 'Why the shop turned the return down, as written for the customer when rejecting it. Empty when no reason was given.',
+    group: 'return', type: 'text', fallback: '', sample: 'The seal on the box was opened.',
+    resolve: (c) => c.return?.rejectionReason || null,
   },
   {
     key: 'refund_reference', label: 'Refund reference', description: 'Receipt reference recorded when the refund was paid.',
@@ -379,7 +384,7 @@ export const SAMPLE_CONTEXT: NotificationContext = {
     { name: 'Gel Pen Set', quantity: 1, unitPricePaise: 15000, packLabel: 'Pack of 5' },
     { name: 'Pencil Box', quantity: 2, unitPricePaise: 34900, packLabel: null },
   ],
-  return: { id: 'cmretrn4f2a9c', status: 'COMPLETED', refundAmountPaise: 34900, reference: 'RCPT-1042', kind: 'RETURN_REFUND', items: [{ name: 'Pencil Box', quantity: 1 }], pickupDate: '2026-12-16T18:30:00.000Z', pickupSlot: '4–6 pm' },
+  return: { id: 'cmretrn4f2a9c', status: 'COMPLETED', refundAmountPaise: 34900, reference: 'RCPT-1042', kind: 'RETURN_REFUND', items: [{ name: 'Pencil Box', quantity: 1 }], pickupDate: '2026-12-16T18:30:00.000Z', pickupSlot: '4–6 pm', rejectionReason: 'The seal on the box was opened.' },
   productId: 'sample-product',
   review: { rating: 4, title: 'Sturdy and good value', note: 'Thank you for the detailed review.' },
 };

@@ -304,6 +304,17 @@ export function autoCancelConfig(settings: SettingsReader): AutoCancelConfig {
   };
 }
 
+export type ReturnPolicy = { customerRequestsEnabled: boolean; windowDays: number };
+
+/** Customer return requests: on, for 7 days after delivery, unless the shop changed it. */
+export function returnPolicy(settings: SettingsReader): ReturnPolicy {
+  const days = Number(settings.text('returns.windowDays'));
+  return {
+    customerRequestsEnabled: settings.text('returns.customerRequestsEnabled') !== 'false',
+    windowDays: Number.isInteger(days) && days >= 1 && days <= 60 ? days : 7,
+  };
+}
+
 export function otpExpiryMinutes(settings: SettingsReader): number {
   return Number(settings.text('auth.otpExpiryMinutes')) || 10;
 }

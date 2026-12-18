@@ -64,6 +64,8 @@ const productFields = {
   isActive: z.boolean(),
   /** Keep selling at zero stock. Only for ordinary products: a combo's stock comes from its contents. */
   allowBackorder: z.boolean(),
+  /** Whether customers may ask to return it in the app. Each order line keeps the value it was bought with. */
+  isReturnable: z.boolean(),
   /** A timed sale: all three together, or all null for none. Checked as a group below. */
   salePricePaise: paise.nullable(),
   saleStartsAt: z.iso.datetime({ offset: true }).nullable().transform((value) => (value === null ? null : new Date(value))),
@@ -146,6 +148,7 @@ export const createProductBodySchema = z
     isNew: productFields.isNew.default(false),
     isActive: productFields.isActive.default(true),
     allowBackorder: productFields.allowBackorder.default(false),
+    isReturnable: productFields.isReturnable.default(true),
     salePricePaise: productFields.salePricePaise.default(null),
     saleStartsAt: productFields.saleStartsAt.default(null),
     saleEndsAt: productFields.saleEndsAt.default(null),
@@ -186,6 +189,7 @@ export const updateProductBodySchema = z
     isNew: productFields.isNew,
     isActive: productFields.isActive,
     allowBackorder: productFields.allowBackorder,
+    isReturnable: productFields.isReturnable,
     salePricePaise: productFields.salePricePaise,
     saleStartsAt: productFields.saleStartsAt,
     saleEndsAt: productFields.saleEndsAt,
@@ -212,7 +216,7 @@ export const updateProductBodySchema = z
 type CreateProductParsed = z.infer<typeof createProductBodySchema>;
 /** Fields added after the first release; scripts that create products may leave them out. */
 type OptionalCreateField =
-  | 'allowBackorder' | 'salePricePaise' | 'saleStartsAt' | 'saleEndsAt' | 'procurementCostPaise' | 'gstRatePercent' | 'hsnCode'
+  | 'allowBackorder' | 'isReturnable' | 'salePricePaise' | 'saleStartsAt' | 'saleEndsAt' | 'procurementCostPaise' | 'gstRatePercent' | 'hsnCode'
   | 'weightGrams' | 'lengthMm' | 'widthMm' | 'heightMm';
 export type CreateProductBody = Omit<CreateProductParsed, 'kind' | OptionalCreateField> &
   Partial<Pick<CreateProductParsed, OptionalCreateField>> & { kind?: 'STANDARD' | 'COMBO' };

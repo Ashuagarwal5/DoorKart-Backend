@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { paginationQuery, searchText, shopDay } from '../../../lib/pagination.js';
+import { customerFacingText } from '../../returns/customer-text.js';
 
 const id = z.string().trim().min(1).max(100);
 const money = z.number().int().min(0).max(2147483647);
@@ -22,7 +23,8 @@ const doneBy = {
 };
 export const returnActionBody = z.discriminatedUnion('action', [
   z.strictObject({ ...common, action: z.literal('APPROVE'), approvedAmountPaise: money, refundTiming: z.enum(['AT_PICKUP', 'AFTER_INSPECTION']).default('AFTER_INSPECTION') }),
-  z.strictObject({ ...common, action: z.literal('REJECT') }),
+  // `note` stays private to staff; `customerReason` is what the customer is told (app and notification).
+  z.strictObject({ ...common, action: z.literal('REJECT'), customerReason: customerFacingText(5, 300).optional() }),
   z.strictObject({ ...common, action: z.literal('SCHEDULE_PICKUP'), pickupDate: shopDay, pickupSlot: z.string().trim().min(2).max(40).optional(), assigneeName: z.string().trim().min(2).max(80).optional(), riderId: id.nullable().optional() }),
   z.strictObject({ ...common, ...doneBy, action: z.literal('PICKUP_FAILED') }),
   z.strictObject({ ...common, ...doneBy, action: z.literal('PICK_UP'), payoutReference: receipt.optional() }),
@@ -31,7 +33,7 @@ export const returnActionBody = z.discriminatedUnion('action', [
   // How the refund went back; a cash refund is the default and the only one counted in cash reports.
   z.strictObject({ ...common, ...doneBy, action: z.literal('PAY_REFUND'), payoutReference: receipt, method: z.enum(['CASH', 'UPI', 'BANK_TRANSFER', 'CARD', 'OTHER']).default('CASH'), paidByRiderId: id.optional() }),
 ]);
-export const returnListQuery = z.strictObject({ ...paginationQuery, search: searchText, status: z.enum(['REQUESTED','APPROVED','REJECTED','COMPLETED']).optional(), kind: z.enum(['RETURN_ONLY','REFUND_ONLY','RETURN_REFUND']).optional(), goodsStage: z.enum(['NOT_NEEDED','WAITING','PICKUP_SCHEDULED','PICKED_UP','RECEIVED','WITH_CUSTOMER']).optional() });
+export const returnListQuery = z.strictObject({ ...paginationQuery, search: searchText, status: z.enum(['REQUESTED','APPROVED','REJECTED','COMPLETED','WITHDRAWN']).optional(), requestedBy: z.enum(['SHOP','CUSTOMER']).optional(), kind: z.enum(['RETURN_ONLY','REFUND_ONLY','RETURN_REFUND']).optional(), goodsStage: z.enum(['NOT_NEEDED','WAITING','PICKUP_SCHEDULED','PICKED_UP','RECEIVED','WITH_CUSTOMER']).optional() });
 export const pickupsQuery = z.strictObject({ date: shopDay.optional() });
 export const reconciliationQuery = z.strictObject({ from: shopDay.optional(), to: shopDay.optional() }).refine(q => !q.from || !q.to || q.from <= q.to, { message: 'Invalid date range' });
 export type CreateReturnInput = z.infer<typeof createReturnBody>;

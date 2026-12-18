@@ -46,6 +46,7 @@ const RETURN_STATUS_LABELS: Record<string, string> = {
   APPROVED: 'Approved',
   REJECTED: 'Rejected',
   COMPLETED: 'Completed',
+  WITHDRAWN: 'Withdrawn',
 };
 
 export const orderStatusLabel = (value: string) => ORDER_STATUS_LABELS[value] ?? null;

@@ -75,6 +75,6 @@ export async function resolveOrderOffers(tx: TransactionClient, items: { product
     if (components.some(c => !lockIds.includes(c.productId))) throw conflict('CATALOG_CHANGED', 'The combo contents changed. Refresh your cart and try again.');
     // A timed sale applies to the product itself; a pack keeps its own price.
     const price = variant?.sellingPricePaise ?? currentPricePaise(p);
-    return { productId: p.id, variantId: variant?.id ?? null, packLabel: variant?.label ?? (p.kind === 'COMBO' ? 'Combo pack' : null), productName: p.name, sku: variant?.sku ?? p.sku, productImage: p.images[0]?.url ?? null, unitPricePaise: price, quantity: item.quantity, lineTotalPaise: calculateLineTotal(price, item.quantity), components };
+    return { productId: p.id, variantId: variant?.id ?? null, packLabel: variant?.label ?? (p.kind === 'COMBO' ? 'Combo pack' : null), productName: p.name, sku: variant?.sku ?? p.sku, productImage: p.images[0]?.url ?? null, unitPricePaise: price, quantity: item.quantity, lineTotalPaise: calculateLineTotal(price, item.quantity), isReturnable: p.isReturnable, components };
   });
 }

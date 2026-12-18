@@ -103,6 +103,9 @@ model Product {
   // STANDARD only: keep taking orders at zero stock. reservedQuantity may then exceed
   // stockQuantity, and the order can only be delivered once the stock has arrived.
   allowBackorder    Boolean  @default(false)
+  // Whether customers may ask to return it from the app. Copied onto each order line at purchase, so a later
+  // change never takes back (or grants) a return the customer bought with. Staff can still return anything.
+  isReturnable      Boolean  @default(true)
   // What one unit costs the shop to buy. Admin-only: never part of a customer response.
   procurementCostPaise Int?
   // GST slab in percent (0, 5, 12, 18 or 28). Selling prices are GST-inclusive.
@@ -280,6 +283,8 @@ model OrderItem {
   unitPricePaise Int
   quantity       Int
   lineTotalPaise Int
+  // The product's return setting when it was bought (lines from before it existed count as returnable).
+  isReturnable   Boolean @default(true)
 
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
@@ -350,6 +355,29 @@ enum ReturnCaseStatus {
   APPROVED
   REJECTED
   COMPLETED
+  // The customer took back their own request before the shop decided.
+  WITHDRAWN
+}
+
+// Who opened a case: the shop (staff, on the customer's behalf) or the customer in the app.
+enum ReturnRequester {
+  SHOP
+  CUSTOMER
+}
+
+// The reason a customer picks in the app. Staff-opened cases have a free-text reason instead.
+enum ReturnCustomerReason {
+  DAMAGED
+  WRONG_ITEM
+  NOT_AS_DESCRIBED
+  NO_LONGER_NEEDED
+  OTHER
+}
+
+// Who performed a step in a case's history.
+enum ReturnEventActor {
+  STAFF
+  CUSTOMER
 }
 
 // Where the returned product physically is. Independent of the case decision (status) and of the refund,
@@ -400,8 +428,20 @@ model ReturnCase {
   refundMethod         PaymentEntryMethod @default(CASH)
   // The rider who collects the goods (pickupAssigneeName keeps the name as written at the time).
   pickupRiderId        String?
+  // Customer requests. `reason` is then a copy of the customer's words for staff; staff cases keep their own note.
+  requestedBy          ReturnRequester @default(SHOP)
+  // The account that asked (null for shop cases, or once that account is deleted).
+  requestedByAccountId String?
+  customerReason       ReturnCustomerReason?
+  customerDetails      String?
+  // Shown to the customer in the app and notifications. Kept apart from the private staff note.
+  customerRejectionReason String?
+  withdrawnAt          DateTime?
+  // The order's delivery charge, when this case refunds it (only once per order, see refund-amounts.ts).
+  deliveryRefundPaise  Int @default(0)
   updatedAt            DateTime @updatedAt
   order                Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  requestedByAccount   Account? @relation(fields: [requestedByAccountId], references: [id], onDelete: SetNull)
   pickupRider          AdminUser? @relation("PickupRider", fields: [pickupRiderId], references: [id], onDelete: Restrict)
   riderAssignments     RiderAssignment[]
   riderCashEntries     RiderCashEntry[]
@@ -413,6 +453,8 @@ model ReturnCase {
   @@index([refundPaidAt])
   @@index([goodsStage, pickupScheduledFor])
   @@index([pickupRiderId])
+  @@index([requestedBy, status])
+  @@index([requestedByAccountId])
 }
 
 model ReturnCaseItem {
@@ -438,7 +480,10 @@ model ReturnCaseEvent {
   requestId          String
   requestFingerprint String
   action             String
-  adminId            String
+  // STAFF steps carry the staff account; CUSTOMER steps (request, withdraw from the app) have no adminId.
+  actor              ReturnEventActor @default(STAFF)
+  adminId            String?
+  // The name shown in the history: the staff member, or the customer's name on the order.
   adminName          String
   // Who physically did it and when, when that differs from the admin recording it (e.g. a rider's pickup).
   performedByName    String?
@@ -641,6 +686,7 @@ model Account {
   reviews Review[]
   deviceRegistrations DeviceRegistration[]
   notifications       Notification[]
+  returnRequests      ReturnCase[]
 }
 
 model AccountAddress {

@@ -2,9 +2,13 @@
 
 ## Scope and roles
 
-Active ADMIN and SUPER_ADMIN staff can record and manage cases through the existing authenticated, trusted-origin admin API. Customer accounts and tracking tokens do not authorize these endpoints. There is no online payment integration or customer self-service return endpoint.
+Active ADMIN and SUPER_ADMIN staff can record and manage cases through the existing authenticated, trusted-origin admin API. Customer accounts and tracking tokens do not authorize these endpoints. There is no online payment integration.
 
 Only delivered COD orders with a delivery timestamp are eligible. Original orders, item snapshots, delivery/payment history, collection timestamps and cancellation rules remain intact. `PaymentStatus.REFUNDED` remains unused: original cash collection and the separate refund ledger must not be conflated.
+
+## Customer requests
+
+Signed-in customers can also ask for a return from the app, for their own delivered and fully paid orders within the return window (Settings → Returns, 7 days by default, with an Off switch), and only for lines bought as returnable. A request only opens a REQUESTED case marked `requestedBy: CUSTOMER`, with the customer's reason and words and an amount the server works out from what was paid; it never moves stock or money. Staff handle it with the steps below and may approve less. The customer can withdraw it until the shop decides (status WITHDRAWN), and sees a rejection reason only when staff write one for them (the staff note stays private). Rules, amounts, API, migration and rollback: `docs/customer-return-requests.md`.
 
 ## Workflow
 
@@ -16,7 +20,7 @@ Open a delivered order's **Returns & refunds** section:
 4. If appropriate, separately restock the inspected sellable quantity. This adds physical stock once, leaves reserved quantity unchanged, and creates an ADJUSTMENT with order, case/item reference, staff identity and timestamp. Unsellable units remain out of available stock. Restocking may happen before or after case completion. Do not also use the generic inventory adjustment screen for the same returned units.
 5. Complete the approved case after receipt, if required. For a monetary refund, hand back the exact approved cash amount and record a unique cash receipt/reference. Confirming completion only records an external payout; it cannot send cash. Return-only completion records no payout. Completed/rejected cases and event history cannot be edited or deleted through the API.
 
-A rejected case releases its commitment and permits a new request. Completed cases permit subsequent partial refunds or returns of still-eligible units. Full refunds can include delivery charges. Return-only on an unpaid delivered order does not forgive the existing outstanding balance; debt write-offs are outside this V1 workflow.
+A rejected case releases its commitment and permits a new request; so does a customer request the customer withdrew (status WITHDRAWN, only possible while REQUESTED). Completed cases permit subsequent partial refunds or returns of still-eligible units. Full refunds can include delivery charges. Return-only on an unpaid delivered order does not forgive the existing outstanding balance; debt write-offs are outside this V1 workflow.
 
 ## Cash reconciliation
 
@@ -28,12 +32,12 @@ The **Returns & refunds** page provides search, pagination, status/type filters 
 
 All routes are below `/api/v1/admin/returns`:
 
-- GET `/`: paginated cases, optional search/status/kind.
+- GET `/`: paginated cases, optional search/status (including WITHDRAWN)/kind/goodsStage and `requestedBy` (CUSTOMER or SHOP).
 - GET `/order/:id`: order items, cases and reconciliation totals.
 - GET `/reconciliation?from=YYYY-MM-DD&to=YYYY-MM-DD`: collection/payout period totals.
 - GET `/:id`: case with item inspection and append-only action history.
 - POST `/`: UUID `clientRequestId`, orderId, kind, reason, requestedAmountPaise, items `{orderItemId, quantity}`.
-- POST `/:id/actions`: UUID `requestId`, action, note, and action-specific fields. APPROVE uses approvedAmountPaise; RECEIVE uses items `{itemId, receivedQuantity, sellableQuantity, conditionNote}`; RESTOCK uses itemId; COMPLETE requires payoutReference for cash refunds. REJECT needs no extra fields.
+- POST `/:id/actions`: UUID `requestId`, action, note, and action-specific fields. APPROVE uses approvedAmountPaise; RECEIVE uses items `{itemId, receivedQuantity, sellableQuantity, conditionNote}`; RESTOCK uses itemId; COMPLETE requires payoutReference for cash refunds. REJECT may carry `customerReason`, the reason shown to the customer in the app and the "Return rejected" notification (5–300 characters, plain text, no links); the required `note` stays private to staff.
 
 Creation/action retries reuse their original UUID and exact normalized payload. Matching retries return the existing result; conflicting payloads fail. After a timeout, refresh or retry the same recording, **never hand over cash a second time**. The UI freezes uncertain submissions for this purpose. A page reload discards the in-memory retry payload; inspect the case history before taking further action.
 

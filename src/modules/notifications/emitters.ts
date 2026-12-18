@@ -183,6 +183,8 @@ export type ReturnEventDetails = {
   /** The planned pickup, for pickup events. */
   pickupDate?: Date | null;
   pickupSlot?: string | null;
+  /** For a rejection: the reason the shop wrote for the customer (never the private staff note). */
+  rejectionReason?: string | null;
 };
 
 /**
@@ -219,6 +221,7 @@ export function emitReturnEvents(
         kind: details.kind,
         pickupDate: details.pickupDate ? details.pickupDate.toISOString() : null,
         pickupSlot: details.pickupSlot ?? null,
+        rejectionReason: details.rejectionReason ?? null,
       },
     };
     for (const eventKey of keys) {

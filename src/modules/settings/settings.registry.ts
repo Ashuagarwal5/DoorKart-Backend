@@ -5,7 +5,7 @@
  * `orders.autoCancelSince`, which no screen can see or change).
  */
 
-export type SettingGroup = 'shop' | 'orders' | 'email' | 'google' | 'signin' | 'reviews';
+export type SettingGroup = 'shop' | 'orders' | 'returns' | 'email' | 'google' | 'signin' | 'reviews';
 export type SettingType = 'text' | 'email' | 'number' | 'boolean' | 'password';
 
 export type SettingDefinition = {
@@ -35,6 +35,12 @@ export const SETTING_GROUPS: { id: SettingGroup; title: string; description: str
     title: 'Orders',
     description:
       'An order waiting for confirmation holds its stock. Cancelling forgotten orders automatically gives that stock back. An order with any payment recorded is never cancelled automatically.',
+  },
+  {
+    id: 'returns',
+    title: 'Returns',
+    description:
+      'Signed-in customers can ask to return items from a delivered, fully paid order in the app. A request never moves stock or money by itself: the shop approves, collects the goods and refunds as usual. Products marked "Not returnable" when they were bought cannot be requested; staff can still open any return.',
   },
   {
     id: 'signin',
@@ -134,6 +140,24 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     defaultValue: '48',
     min: 6,
     max: 720,
+  },
+  {
+    key: 'returns.customerRequestsEnabled',
+    group: 'returns',
+    label: 'Customers can request returns in the app',
+    description: 'Turn off to stop new requests. Requests already sent stay open, and staff can still open returns.',
+    type: 'boolean',
+    defaultValue: 'true',
+  },
+  {
+    key: 'returns.windowDays',
+    group: 'returns',
+    label: 'Return window after delivery (days)',
+    description: 'Customers can ask until the end of this many days after the day of delivery (shop time). From 1 to 60 days.',
+    type: 'number',
+    defaultValue: '7',
+    min: 1,
+    max: 60,
   },
   {
     key: 'auth.emailEnabled',

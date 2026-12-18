@@ -40,6 +40,7 @@ type LowStockRow = {
  *  cashPendingPaise       cash still owed on DELIVERED orders whose payment is PENDING
  *  deliveredUnpaidOrders  how many orders that is
  *  openReturns            return/refund cases still REQUESTED or APPROVED (needing the shop)
+ *  customerReturnRequests return requests customers sent from the app, still waiting for a decision
  *  refundsAwaitingPayoutPaise  approved refunds not yet paid out
  *  returnPickupsDue       return pickups planned for today or earlier and not yet done or missed
  *  lowStockCount          active products whose AVAILABLE stock (stock - reserved) is at or
@@ -127,6 +128,7 @@ export async function getDashboard(now: Date) {
     refundsAwaitingPayout,
     insights,
     returnPickupsDue,
+    customerReturnRequests,
   ] = await Promise.all([
     prisma.order.count({ where: { createdAt: today } }),
     prisma.order.groupBy({ by: ['orderStatus'], _count: { _all: true } }),
@@ -153,6 +155,7 @@ export async function getDashboard(now: Date) {
     prisma.returnCase.aggregate({ where: { status: 'APPROVED', refundPaidAt: null }, _sum: { approvedAmountPaise: true } }),
     getInsights(new Date(start.getTime() - (TREND_DAYS - 1) * DAY_MS)),
     prisma.returnCase.count({ where: { status: 'APPROVED', goodsStage: 'PICKUP_SCHEDULED', pickupScheduledFor: { lt: today.lt } } }),
+    prisma.returnCase.count({ where: { status: 'REQUESTED', requestedBy: 'CUSTOMER' } }),
   ]);
 
   const ordersByStatus = Object.fromEntries(
@@ -178,6 +181,7 @@ export async function getDashboard(now: Date) {
     openReturns,
     refundsAwaitingPayoutPaise: refundsAwaitingPayout._sum.approvedAmountPaise ?? 0,
     returnPickupsDue,
+    customerReturnRequests,
     // Cash collected by riders and not yet handed to the shop.
     cashWithRidersPaise: await cashWithRiders(),
     ordersByStatus,
