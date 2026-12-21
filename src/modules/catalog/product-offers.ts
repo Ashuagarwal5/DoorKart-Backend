@@ -2,6 +2,7 @@ import type { Prisma } from '../../generated/prisma/client.js';
 import { conflict, notFound } from '../../lib/errors.js';
 import type { TransactionClient } from '../../lib/prisma.js';
 import { calculateLineTotal, currentPricePaise } from '../../lib/pricing.js';
+import { assertMinimumQuantities } from './minimum-quantity.js';
 
 export const offerInclude = {
   variants: { orderBy: [{ displayOrder: 'asc' as const }, { id: 'asc' as const }] },
@@ -64,7 +65,7 @@ export async function resolveOrderOffers(tx: TransactionClient, items: { product
   const lockIds = [...new Set([...ids, ...first.flatMap(p => p.comboComponents.map(c => c.productId))])].sort();
   for (const id of lockIds) await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${id} FOR UPDATE`;
   const products = await tx.product.findMany({ where: { id: { in: ids } }, include: { ...offerInclude, category: { select: { isActive: true } }, images: { where: { mediaType: 'IMAGE' }, orderBy: { displayOrder: 'asc' }, take: 1 } } });
-  return items.map(item => {
+  const offers = items.map(item => {
     const p = products.find(p => p.id === item.productId);
     if (!p) throw notFound('PRODUCT_NOT_FOUND', 'A product in your cart does not exist.');
     if (!p.isActive || !p.category.isActive) throw conflict('PRODUCT_UNAVAILABLE', `${p.name} is no longer available.`, { productId: p.id });
@@ -77,4 +78,11 @@ export async function resolveOrderOffers(tx: TransactionClient, items: { product
     const price = variant?.sellingPricePaise ?? currentPricePaise(p);
     return { productId: p.id, variantId: variant?.id ?? null, packLabel: variant?.label ?? (p.kind === 'COMBO' ? 'Combo pack' : null), productName: p.name, sku: variant?.sku ?? p.sku, productImage: p.images[0]?.url ?? null, unitPricePaise: price, quantity: item.quantity, lineTotalPaise: calculateLineTotal(price, item.quantity), isReturnable: p.isReturnable, components };
   });
+  // Minimum order quantities, per product across all its lines, before any stock is reserved or anything written.
+  // A combo line counts combo units toward the combo's own minimum; its contents are not counted.
+  assertMinimumQuantities(
+    offers.map(offer => ({ productId: offer.productId, quantity: offer.quantity, unitsPerPack: offer.variantId ? (offer.components[0]?.unitsPerPack ?? 1) : 1 })),
+    products
+  );
+  return offers;
 }

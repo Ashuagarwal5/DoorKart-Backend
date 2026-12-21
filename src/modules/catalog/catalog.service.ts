@@ -41,7 +41,10 @@ function toPublicProduct(product: ProductWithRelations) {
     isNew: product.isNew,
     availableQuantity,
     readyQuantity,
-    inStock: availableQuantity > 0,
+    // The fewest pieces one order may contain (1 = no minimum), counted across all lines of this product.
+    minOrderQuantity: product.minOrderQuantity,
+    // Orderable only when at least the minimum can be bought: with a minimum of 3 and 2 left, it is out of stock.
+    inStock: availableQuantity >= product.minOrderQuantity,
     // Orderable, but the shop restocks before it can deliver.
     isBackorder: availableQuantity > 0 && readyQuantity === 0,
     category: product.category,
@@ -159,10 +162,10 @@ export async function listProducts(query: ListProductsQuery) {
   if (query.inStock) {
     const rows = await prisma.$queryRaw<{id:string}[]>`
       SELECT p."id" FROM "Product" p WHERE
-      (p."kind" = 'STANDARD' AND (p."allowBackorder" OR p."stockQuantity" > p."reservedQuantity")) OR
+      (p."kind" = 'STANDARD' AND (p."allowBackorder" OR p."stockQuantity" - p."reservedQuantity" >= p."minOrderQuantity")) OR
       (p."kind" = 'COMBO' AND (SELECT count(*) FROM "ComboComponent" c WHERE c."comboId" = p."id") >= 2
        AND NOT EXISTS (SELECT 1 FROM "ComboComponent" c JOIN "Product" b ON b."id" = c."productId" JOIN "Category" cat ON cat."id" = b."categoryId"
-         WHERE c."comboId" = p."id" AND (b."kind" <> 'STANDARD' OR NOT b."isActive" OR NOT cat."isActive" OR (NOT b."allowBackorder" AND b."stockQuantity" - b."reservedQuantity" < c."quantity"))))
+         WHERE c."comboId" = p."id" AND (b."kind" <> 'STANDARD' OR NOT b."isActive" OR NOT cat."isActive" OR (NOT b."allowBackorder" AND b."stockQuantity" - b."reservedQuantity" < c."quantity" * p."minOrderQuantity"))))
     `;
     const availableIds = rows.map(r => r.id);
     where.id = {in: availableIds.filter(id => !query.ids || query.ids.includes(id))};

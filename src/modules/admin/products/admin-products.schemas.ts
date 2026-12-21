@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { booleanFlag, paginationQuery, searchText } from '../../../lib/pagination.js';
 import { slugSchema } from '../../../lib/slug.js';
 import { STORED_FILE_NAME, UPLOAD_URL_PREFIX } from '../../media/media-types.js';
+import { MAX_MIN_ORDER_QUANTITY } from '../../catalog/minimum-quantity.js';
 
 /** ₹10,00,000 in paise: a sanity ceiling that catches a stray extra zero, not a business limit. */
 const MAX_PAISE = 100_000_000;
@@ -59,6 +60,15 @@ const productFields = {
   mrpPaise: paise,
   sellingPricePaise: paise,
   lowStockThreshold: z.number().int().min(0).max(MAX_UNITS),
+  /**
+   * The fewest pieces a customer may buy in one order; 1 means no minimum. At most 100, the most one order line
+   * may ask for, so the minimum can always be reached with plain pieces.
+   */
+  minOrderQuantity: z
+    .number()
+    .int('Enter a whole number')
+    .min(1, 'The minimum order quantity is at least 1')
+    .max(MAX_MIN_ORDER_QUANTITY, `The minimum order quantity can be at most ${MAX_MIN_ORDER_QUANTITY}, the most one order may contain`),
   isFeatured: z.boolean(),
   isNew: z.boolean(),
   isActive: z.boolean(),
@@ -144,6 +154,7 @@ export const createProductBodySchema = z
     // The opening stock. Later changes go through inventory adjustments, which are audited.
     stockQuantity: z.number().int().min(0).max(MAX_UNITS).default(0),
     lowStockThreshold: productFields.lowStockThreshold.default(5),
+    minOrderQuantity: productFields.minOrderQuantity.default(1),
     isFeatured: productFields.isFeatured.default(false),
     isNew: productFields.isNew.default(false),
     isActive: productFields.isActive.default(true),
@@ -185,6 +196,7 @@ export const updateProductBodySchema = z
     mrpPaise: productFields.mrpPaise,
     sellingPricePaise: productFields.sellingPricePaise,
     lowStockThreshold: productFields.lowStockThreshold,
+    minOrderQuantity: productFields.minOrderQuantity,
     isFeatured: productFields.isFeatured,
     isNew: productFields.isNew,
     isActive: productFields.isActive,
@@ -216,7 +228,7 @@ export const updateProductBodySchema = z
 type CreateProductParsed = z.infer<typeof createProductBodySchema>;
 /** Fields added after the first release; scripts that create products may leave them out. */
 type OptionalCreateField =
-  | 'allowBackorder' | 'isReturnable' | 'salePricePaise' | 'saleStartsAt' | 'saleEndsAt' | 'procurementCostPaise' | 'gstRatePercent' | 'hsnCode'
+  | 'allowBackorder' | 'isReturnable' | 'minOrderQuantity' | 'salePricePaise' | 'saleStartsAt' | 'saleEndsAt' | 'procurementCostPaise' | 'gstRatePercent' | 'hsnCode'
   | 'weightGrams' | 'lengthMm' | 'widthMm' | 'heightMm';
 export type CreateProductBody = Omit<CreateProductParsed, 'kind' | OptionalCreateField> &
   Partial<Pick<CreateProductParsed, OptionalCreateField>> & { kind?: 'STANDARD' | 'COMBO' };

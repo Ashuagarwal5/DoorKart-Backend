@@ -100,6 +100,10 @@ model Product {
   // The migration adds CHECK constraints keeping 0 <= reservedQuantity <= stockQuantity.
   reservedQuantity  Int      @default(0)
   lowStockThreshold Int      @default(5)
+  // The fewest pieces a customer may buy in one order (1 = no minimum). Counted across every line of this product,
+  // packs included (a pack line counts quantity x unitsPerPack). A combo's own value counts combo units. A CHECK in
+  // the migration keeps it between 1 and 100, the most one order line may ask for.
+  minOrderQuantity  Int      @default(1)
   // STANDARD only: keep taking orders at zero stock. reservedQuantity may then exceed
   // stockQuantity, and the order can only be delivered once the stock has arrived.
   allowBackorder    Boolean  @default(false)

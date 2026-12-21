@@ -10,6 +10,7 @@ import {
   readSettings, registrationVerificationRequired,
 } from '../settings/settings.service.js';
 import { lockAccountEmail } from './account-lock.js';
+import { otpEmail } from './otp-email.js';
 import { emitAccountRegistered } from '../notifications/emitters.js';
 import { createAccountSession, toProfile } from './account-session.js';
 import { registrationDataSchema, type RegistrationInput } from './accounts.schemas.js';
@@ -117,11 +118,7 @@ async function requestCode(email: string, purpose: EmailOtpPurpose, now: Date, r
         text: 'Someone (perhaps you) tried to create a DoorKart account with this email, but you already have one.\n\nOpen the app and sign in instead. If this was not you, you can ignore this email: nothing has changed.',
         html: '<p>Someone (perhaps you) tried to create a DoorKart account with this email, but you already have one.</p><p>Open the app and <strong>sign in</strong> instead. If this was not you, you can ignore this email: nothing has changed.</p>',
       }
-      : {
-        to: email, subject: `Your DoorKart ${action} code`,
-        text: `Your DoorKart ${action} code is ${code}.\n\nIt works for ${expiryMinutes} minutes and only once. If you did not ask for it, you can ignore this email.`,
-        html: `<p>Your DoorKart ${action} code is</p><p style="font-size:28px;font-weight:700;letter-spacing:4px">${code}</p><p>It works for ${expiryMinutes} minutes and only once. If you did not ask for it, you can ignore this email.</p>`,
-      });
+      : { to: email, ...otpEmail({ action, code, expiryMinutes }) });
   } catch (error) {
     await prisma.emailOtp.deleteMany({ where: { id: created.id } });
     if (error instanceof AppError && (error.code === 'EMAIL_SEND_FAILED' || error.code === 'EMAIL_NOT_CONFIGURED')) {
