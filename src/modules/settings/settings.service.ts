@@ -91,6 +91,9 @@ function validate(definition: SettingDefinition, raw: string): string {
   if (definition.type === 'email' && !EMAIL_PATTERN.test(value)) {
     fail('Enter a valid email address.');
   }
+  if (definition.key === 'app.customerMinVersion' && parseAppVersion(value) === null) {
+    fail('Enter a version like 1.2.0 (numbers and dots), or leave it empty for no minimum.');
+  }
   if (definition.key === 'smtp.host' && !/^[A-Za-z0-9.-]+$/.test(value)) {
     fail('Enter only the server name, like smtp.gmail.com, without http:// or spaces.');
   }
@@ -313,6 +316,37 @@ export function returnPolicy(settings: SettingsReader): ReturnPolicy {
     customerRequestsEnabled: settings.text('returns.customerRequestsEnabled') !== 'false',
     windowDays: Number.isInteger(days) && days >= 1 && days <= 60 ? days : 7,
   };
+}
+
+/** "1.2.0" as [1, 2, 0]; null for anything else. At most three parts, each at most 5 digits. */
+export function parseAppVersion(value: string): number[] | null {
+  const text = value.trim();
+  if (!/^\d{1,5}(\.\d{1,5}){0,2}$/.test(text)) return null;
+  const parts = text.split('.').map(Number);
+  while (parts.length < 3) parts.push(0);
+  return parts;
+}
+
+/** -1, 0 or 1, comparing two parsed versions part by part. */
+export function compareAppVersions(a: number[], b: number[]): number {
+  for (let index = 0; index < 3; index += 1) {
+    const difference = (a[index] ?? 0) - (b[index] ?? 0);
+    if (difference !== 0) return difference < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/** The oldest customer app version the server still serves, or null when the shop has set none (the default). */
+export function customerMinAppVersion(settings: SettingsReader): number[] | null {
+  return parseAppVersion(settings.text('app.customerMinVersion'));
+}
+
+/**
+ * Whether order lines may promise open-box delivery. Off until the doorstep check exists (Phase D): the switch is
+ * not in the settings list yet, so nothing can turn it on, and products' open-box settings are only stored.
+ */
+export function openBoxEnabled(settings: SettingsReader): boolean {
+  return settings.text('delivery.openBoxEnabled') === 'true';
 }
 
 export function otpExpiryMinutes(settings: SettingsReader): number {

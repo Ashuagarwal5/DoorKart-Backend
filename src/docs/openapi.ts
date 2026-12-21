@@ -33,6 +33,7 @@ import {
   changeOrderStatusBodySchema,
   listOrdersQuerySchema,
   recordPaymentBodySchema,
+  correctionReasonBodySchema,
   reopenDeliveryBodySchema,
 } from '../modules/admin/orders/admin-orders.schemas.js';
 import {
@@ -41,7 +42,7 @@ import {
   listProductsQuerySchema as adminListProductsQuerySchema,
   updateProductBodySchema,
 } from '../modules/admin/products/admin-products.schemas.js';
-import { createOrderBodySchema, TRACKING_TOKEN_HEADER } from '../modules/orders/orders.schemas.js';
+import { createOrderBodySchema, quoteBodySchema, TRACKING_TOKEN_HEADER } from '../modules/orders/orders.schemas.js';
 import { receivePaymentBody, refundAdvanceBody, reversePaymentBody } from '../modules/admin/payments/payments.schemas.js';
 import { createReturnBody, pickupsQuery, reconciliationQuery, returnActionBody, returnListQuery } from '../modules/admin/returns/returns.schemas.js';
 import { createCustomerReturnBody, quoteCustomerReturnBody, withdrawCustomerReturnBody } from '../modules/returns/customer-returns.schemas.js';
@@ -247,6 +248,7 @@ const exampleProduct = {
   readyQuantity: 42,
   minOrderQuantity: 1,
   inStock: true,
+  policy: { delivery: { mode: 'DEFAULT', chargePaise: null }, returnable: true, returnDays: 7 },
   isBackorder: false,
   variants: [],
   comboComponents: [],
@@ -480,6 +482,15 @@ const schemas: Record<string, Json> = {
       readyQuantity: { type: 'integer', minimum: 0, description: 'Units that can ship now. Lower than availableQuantity while backorders wait for stock.' },
       minOrderQuantity: { type: 'integer', minimum: 1, maximum: 100, description: 'The fewest pieces one order may contain (1 = no minimum), counted across all lines of this product: a pack line counts quantity x unitsPerPack. For a combo it counts combo units. Placing an order below it answers 422 BELOW_MINIMUM_QUANTITY with details { productId, minimumQuantity, orderedPieces, shortfalls }.' },
       inStock: { type: 'boolean', description: 'True when at least minOrderQuantity can be ordered now.' },
+      policy: {
+        type: 'object',
+        description: 'What the customer is promised for this product today. Each order line keeps its own copy at purchase.',
+        properties: {
+          delivery: { type: 'object', properties: { mode: str({ enum: ['DEFAULT', 'FREE', 'CUSTOM'] }), chargePaise: { type: ['integer', 'null'], description: 'CUSTOM only: this item\'s own delivery charge.' } } },
+          returnable: { type: 'boolean' },
+          returnDays: { type: ['integer', 'null'], description: 'Days after delivery a return can be asked for; null when not returnable.' },
+        },
+      },
       isBackorder: { type: 'boolean' },
       variants: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Pack sizes, if the product has any.' },
       comboComponents: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Contents, for COMBO products.' },
@@ -1090,6 +1101,38 @@ const paths: Record<string, Record<string, Json>> = {
   },
 
   // ------------------------------------------------------------ Orders
+  '/checkout/quote': {
+    post: operation({
+      tag: 'Orders', summary: 'Price the cart before ordering (nothing is written)', security: 'none',
+      description: [
+        'Works out the exact total an order with these items would be charged now, the same way **POST /orders** does: prices, minimum order quantities, stock, and the delivery charge. Nothing is reserved or written. Rate-limited per address.',
+        '',
+        '**Delivery charge:** one charge per order, never per item or unit. Items marked FREE add none; the area charge applies when an item uses it (DEFAULT) and the subtotal is below the free-delivery threshold; a CUSTOM item adds its own charge, which the threshold does not waive. The order pays the highest of these, once. `delivery.customItems` lists the items whose charge stays.',
+        '',
+        'A rule the order would break answers with the same error as **POST /orders** (for example `BELOW_MINIMUM_QUANTITY`, `OUT_OF_STOCK`, `DELIVERY_PINCODE_UNSUPPORTED`). Only the area\'s minimum order is reported in the answer instead (`minimumOrderShortfallPaise`), so the checkout can say how much more to add. `pincode` is optional; when sent it is checked like an order\'s.',
+      ].join('\n'),
+      body: jsonBody('POST /checkout/quote', quoteBodySchema, {
+        cart: {
+          summary: 'Two products for an area',
+          value: { deliveryAreaId: AREA_ID, pincode: '411001', items: [{ productId: PRODUCT_ID, quantity: 2 }] },
+        },
+      }),
+      data: { type: 'object', additionalProperties: true },
+      example: {
+        items: [{ productId: PRODUCT_ID, variantId: null, productName: 'Classmate Notebook A4 (180 pages)', quantity: 2, unitPricePaise: 10500, lineTotalPaise: 21000, deliveryChargeMode: 'DEFAULT', deliveryChargePaise: null }],
+        subtotalPaise: 21000, deliveryChargePaise: 3000, discountPaise: 0, grandTotalPaise: 24000,
+        delivery: { chargePaise: 3000, areaChargePaise: 3000, customChargePaise: 0, freeByThreshold: false, allItemsFree: false, amountToFreeDeliveryPaise: 29000, customItems: [] },
+        minimumOrderPaise: 10000, minimumOrderShortfallPaise: 0,
+      },
+      errors: [
+        400,
+        [404, 'DELIVERY_AREA_NOT_FOUND', 'This delivery area does not exist.'],
+        [409, 'OUT_OF_STOCK', 'Classmate Notebook A4 only has 1 left.'],
+        [422, 'BELOW_MINIMUM_QUANTITY', 'Gel Pen has a minimum order of 3. You have 2.'],
+        429,
+      ],
+    }),
+  },
   '/orders': {
     post: operation({
       tag: 'Orders', summary: 'Place a Cash on Delivery order', security: 'account', status: 201, okDescription: 'Order created. Contains the one-time `trackingToken`.',
@@ -1258,7 +1301,7 @@ const paths: Record<string, Record<string, Json>> = {
   '/admin/orders/{id}/undo-collection': {
     post: operation({
       tag: 'Admin: Orders', summary: 'Undo cash marked collected by mistake (super admin)', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
-      body: jsonBody('POST /admin/orders/{id}/undo-collection', reopenDeliveryBodySchema, {
+      body: jsonBody('POST /admin/orders/{id}/undo-collection', correctionReasonBodySchema, {
         valid: { summary: 'Reason is required', value: { reason: 'Marked collected by mistake; no cash received yet' } },
       }),
       data: ref('AdminOrder'), example: { ...exampleAdminOrderDetail, paymentStatus: 'PENDING' }, errors: [400, 401, 403, 404, 409],
@@ -1270,6 +1313,10 @@ const paths: Record<string, Record<string, Json>> = {
       tag: 'Admin: Orders', summary: 'Undo a mistaken "delivered" (super admin)', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
       body: jsonBody('POST /admin/orders/{id}/reopen-delivery', reopenDeliveryBodySchema, {
         valid: { summary: 'Reason is required', value: { reason: 'Marked delivered by mistake; customer has not received it' } },
+        statusOnly: {
+          summary: 'The goods stayed with the customer: return windows keep their start',
+          value: { reason: 'Marked delivered twice by mistake; the customer has the goods', goodsReturned: false },
+        },
       }),
       data: ref('AdminOrder'), example: { ...exampleAdminOrderDetail, orderStatus: 'OUT_FOR_DELIVERY' }, errors: [400, 401, 403, 404, 409],
     }),

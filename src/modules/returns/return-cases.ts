@@ -12,7 +12,7 @@ import { EVENT_KEYS } from '../notifications/events.js';
  */
 
 // The delivery address snapshot is included so a pickup can be planned from the case alone.
-export const orderSelect = { id: true, orderNumber: true, customerId: true, accountId: true, customerName: true, customerPhone: true, grandTotalPaise: true, subtotalPaise: true, deliveryChargePaise: true, discountPaise: true, orderStatus: true, paymentStatus: true, paymentMethod: true, deliveredAt: true, paymentCollectedAt: true, amountPaidPaise: true, addressLine1: true, addressLine2: true, area: true, landmark: true, city: true, pincode: true } satisfies Prisma.OrderSelect;
+export const orderSelect = { id: true, orderNumber: true, customerId: true, accountId: true, customerName: true, customerPhone: true, grandTotalPaise: true, subtotalPaise: true, deliveryChargePaise: true, discountPaise: true, orderStatus: true, paymentStatus: true, paymentMethod: true, deliveredAt: true, returnWindowStartsAt: true, paymentCollectedAt: true, amountPaidPaise: true, addressLine1: true, addressLine2: true, area: true, landmark: true, city: true, pincode: true } satisfies Prisma.OrderSelect;
 export const caseInclude = { order: { select: orderSelect }, pickupRider: { select: { id: true, name: true } }, items: { include: { components: true, orderItem: { select: { productId: true, productName: true, sku: true, packLabel: true, quantity: true, unitPricePaise: true, productImage: true, isReturnable: true } } }, orderBy: { id: 'asc' } }, events: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] } } satisfies Prisma.ReturnCaseInclude;
 export type CaseRow = Prisma.ReturnCaseGetPayload<{ include: typeof caseInclude }>;
 export type OrderRow = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;

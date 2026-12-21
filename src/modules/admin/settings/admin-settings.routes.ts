@@ -5,6 +5,7 @@ import { sendSuccess } from '../../../lib/http.js';
 import { normalizeEmail } from '../../../lib/email.js';
 import { isSecretsKeyConfigured } from '../../../lib/secrets.js';
 import { getAdmin, requireRole } from '../../../middleware/admin-auth.js';
+import { forgetMinimumAppVersion } from '../../app-version/app-version.js';
 import { recordSecurityEvent } from '../../security/audit.service.js';
 import { sendMail } from '../../settings/mailer.js';
 import { getSettingsView, type SettingChange, updateSettings } from '../../settings/settings.service.js';
@@ -47,6 +48,8 @@ adminSettingsRouter.patch('/', async (req, res) => {
   const changed = await updateSettings(changes, admin.id, (tx, list) =>
     recordSecurityEvent(tx, { action: 'SETTINGS_CHANGED', actor: admin, details: settingsAuditDetails(list), req })
   );
+  // A new minimum app version applies at once, not after the version check's short cache.
+  if (changed.some((change) => change.key === 'app.customerMinVersion')) forgetMinimumAppVersion();
   // Which settings changed, and who changed them. Never the values.
   console.log(`[settings] ${admin.id} changed: ${changed.map((change) => change.key).join(', ') || 'nothing'}`);
   sendSuccess(res, await getSettingsView(isSecretsKeyConfigured()));

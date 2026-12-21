@@ -59,11 +59,21 @@ export function physicalLines(items: { productId: string; quantity: number; comp
 /** Locks the catalog definitions and physical stock in one global product-id order.
  * All combo/variant edits take the same parent lock. Re-read after locks to detect
  * composition changes while discovering the lock set, before making reservations. */
-export async function resolveOrderOffers(tx: TransactionClient, items: { productId: string; variantId?: string; quantity: number }[]) {
+/** What each new order line copies from the shop's settings at purchase. */
+export type OfferTerms = {
+  /** The shop-wide return window, used for products without their own. */
+  defaultReturnDays: number;
+  /** Open-box delivery may be promised only while the shop has it switched on. */
+  openBoxEnabled: boolean;
+  /** False for a price quote: nothing is reserved after it, so the rows are only read, never locked. */
+  lock?: boolean;
+};
+
+export async function resolveOrderOffers(tx: TransactionClient, items: { productId: string; variantId?: string; quantity: number }[], terms: OfferTerms) {
   const ids = [...new Set(items.map(i => i.productId))];
   const first = await tx.product.findMany({ where: { id: { in: ids } }, include: offerInclude });
   const lockIds = [...new Set([...ids, ...first.flatMap(p => p.comboComponents.map(c => c.productId))])].sort();
-  for (const id of lockIds) await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${id} FOR UPDATE`;
+  if (terms.lock !== false) for (const id of lockIds) await tx.$queryRaw`SELECT "id" FROM "Product" WHERE "id" = ${id} FOR UPDATE`;
   const products = await tx.product.findMany({ where: { id: { in: ids } }, include: { ...offerInclude, category: { select: { isActive: true } }, images: { where: { mediaType: 'IMAGE' }, orderBy: { displayOrder: 'asc' }, take: 1 } } });
   const offers = items.map(item => {
     const p = products.find(p => p.id === item.productId);
@@ -76,7 +86,12 @@ export async function resolveOrderOffers(tx: TransactionClient, items: { product
     if (components.some(c => !lockIds.includes(c.productId))) throw conflict('CATALOG_CHANGED', 'The combo contents changed. Refresh your cart and try again.');
     // A timed sale applies to the product itself; a pack keeps its own price.
     const price = variant?.sellingPricePaise ?? currentPricePaise(p);
-    return { productId: p.id, variantId: variant?.id ?? null, packLabel: variant?.label ?? (p.kind === 'COMBO' ? 'Combo pack' : null), productName: p.name, sku: variant?.sku ?? p.sku, productImage: p.images[0]?.url ?? null, unitPricePaise: price, quantity: item.quantity, lineTotalPaise: calculateLineTotal(price, item.quantity), isReturnable: p.isReturnable, components };
+    return { productId: p.id, variantId: variant?.id ?? null, packLabel: variant?.label ?? (p.kind === 'COMBO' ? 'Combo pack' : null), productName: p.name, sku: variant?.sku ?? p.sku, productImage: p.images[0]?.url ?? null, unitPricePaise: price, quantity: item.quantity, lineTotalPaise: calculateLineTotal(price, item.quantity), isReturnable: p.isReturnable,
+      // Purchase-time copies: later product or settings edits never change what was bought.
+      deliveryChargeMode: p.deliveryChargeMode, deliveryChargePaise: p.deliveryChargeMode === 'CUSTOM' ? p.deliveryChargePaise : null,
+      returnWindowDays: p.returnWindowDays ?? terms.defaultReturnDays,
+      openBoxPromised: terms.openBoxEnabled && p.openBoxDelivery,
+      components };
   });
   // Minimum order quantities, per product across all its lines, before any stock is reserved or anything written.
   // A combo line counts combo units toward the combo's own minimum; its contents are not counted.

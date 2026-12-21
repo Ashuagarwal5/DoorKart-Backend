@@ -5,6 +5,7 @@ import { currentPricePaise, saleStatus } from '../../lib/pricing.js';
 import { descendantIds, loadCategoryNodes, loadCategoryPaths, withCategoryPath } from '../../lib/category-tree.js';
 import { prisma } from '../../lib/prisma.js';
 import type { ListProductsQuery } from './catalog.schemas.js';
+import { readSettings, returnPolicy } from '../settings/settings.service.js';
 
 /** Only what customers may see: nothing inactive, and no internal stock bookkeeping. */
 const publicProductInclude = {
@@ -15,7 +16,7 @@ const publicProductInclude = {
 
 type ProductWithRelations = Prisma.ProductGetPayload<{ include: typeof publicProductInclude }>;
 
-function toPublicProduct(product: ProductWithRelations) {
+function toPublicProduct(product: ProductWithRelations, defaultReturnDays: number) {
   // Never negative: a product without backorders keeps reservedQuantity <= stockQuantity,
   // and a backorderable one reports what may still be ordered.
   const availableQuantity = offerAvailability(product);
@@ -47,6 +48,16 @@ function toPublicProduct(product: ProductWithRelations) {
     inStock: availableQuantity >= product.minOrderQuantity,
     // Orderable, but the shop restocks before it can deliver.
     isBackorder: availableQuantity > 0 && readyQuantity === 0,
+    // What the customer is promised for this product today (each order line keeps its own copy at purchase).
+    // Open-box delivery is not shown until the doorstep check exists (Phase D).
+    policy: {
+      delivery: {
+        mode: product.deliveryChargeMode,
+        chargePaise: product.deliveryChargeMode === 'CUSTOM' ? product.deliveryChargePaise : null,
+      },
+      returnable: product.isReturnable,
+      returnDays: product.isReturnable ? (product.returnWindowDays ?? defaultReturnDays) : null,
+    },
     category: product.category,
     images: product.images,
   };
@@ -186,8 +197,9 @@ export async function listProducts(query: ListProductsQuery) {
   ]);
 
   const paths = await loadCategoryPaths();
+  const defaultReturnDays = returnPolicy(await readSettings()).windowDays;
   return {
-    items: products.map((product) => withCategoryPath(toPublicProduct(product), paths)),
+    items: products.map((product) => withCategoryPath(toPublicProduct(product, defaultReturnDays), paths)),
     pagination: {
       page: query.page,
       limit: query.limit,
@@ -207,7 +219,7 @@ export async function getProduct(identifier: string) {
   if (!product) {
     throw notFound('PRODUCT_NOT_FOUND', 'This product does not exist or is no longer available.');
   }
-  return withCategoryPath(toPublicProduct(product), await loadCategoryPaths());
+  return withCategoryPath(toPublicProduct(product, returnPolicy(await readSettings()).windowDays), await loadCategoryPaths());
 }
 
 export async function listDeliveryAreas() {

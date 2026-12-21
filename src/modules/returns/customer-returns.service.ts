@@ -110,10 +110,18 @@ async function evaluate(tx: TransactionClient, order: OrderRow, policy: ReturnPo
   const open = await hasOpenCase(tx, order.id);
   const summary = await moneySummary(tx, order);
   const deliveryAlreadyRefunded = (await tx.returnCase.count({ where: { orderId: order.id, status: { notIn: [...CLOSED_WITHOUT_RETURN] }, deliveryRefundPaise: { gt: 0 } } })) > 0;
-  const window = order.deliveredAt ? returnWindow(order.deliveredAt, policy.windowDays) : null;
+  // Windows count from the earlier of the first delivery (kept through a status-only correction) and this delivery.
+  // A genuine redelivery cleared the first, so both are then the new delivery.
+  const windowStart = order.returnWindowStartsAt && order.deliveredAt
+    ? new Date(Math.min(order.returnWindowStartsAt.getTime(), order.deliveredAt.getTime()))
+    : (order.returnWindowStartsAt ?? order.deliveredAt);
   const alreadyRefundedPaise = summary.completedRefundPaise + summary.approvedAwaitingPaise;
   const items = lines.map((line) => {
     const left = Math.max(0, line.quantity - line.alreadyReturned);
+    // Each line keeps the return days it was bought with; lines from before that use the shop-wide window.
+    const windowDays = line.returnWindowDays ?? policy.windowDays;
+    const lineWindow = windowStart ? returnWindow(windowStart, windowDays) : null;
+    const windowOpen = lineWindow !== null && now < lineWindow.closesAt;
     return {
       orderItemId: line.id,
       productName: line.productName,
@@ -124,9 +132,20 @@ async function evaluate(tx: TransactionClient, order: OrderRow, policy: ReturnPo
       alreadyReturnedQuantity: Math.min(line.alreadyReturned, line.quantity),
       // The product's setting when it was bought, not today's.
       isReturnable: line.isReturnable,
-      returnableQuantity: line.isReturnable ? left : 0,
+      windowDays: line.isReturnable ? windowDays : null,
+      lastDay: line.isReturnable && lineWindow ? lineWindow.lastDay : null,
+      closesAt: line.isReturnable && lineWindow ? lineWindow.closesAt : null,
+      returnableQuantity: line.isReturnable && windowOpen ? left : 0,
     };
   });
+  // The order-level window is the latest one among the lines that can be returned (all lines when none can):
+  // the order counts as closed only once every such line is closed.
+  const candidates = items.some((item) => item.isReturnable) ? lines.filter((line) => line.isReturnable) : lines;
+  const window = windowStart
+    ? candidates
+        .map((line) => returnWindow(windowStart, line.returnWindowDays ?? policy.windowDays))
+        .reduce<ReturnType<typeof returnWindow> | null>((latest, next) => (latest === null || next.closesAt > latest.closesAt ? next : latest), null)
+    : null;
   let blocked: BlockedReason | null = null;
   if (!policy.customerRequestsEnabled) blocked = 'RETURNS_OFF';
   else if (order.orderStatus !== 'DELIVERED' || !order.deliveredAt || order.paymentMethod !== 'COD') blocked = 'NOT_DELIVERED';
@@ -149,6 +168,10 @@ function priceItems(order: OrderRow, evaluation: Evaluation, items: ReturnItemsI
   for (const item of items) {
     const line = evaluation.lines.find((candidate) => candidate.id === item.orderItemId) as PurchasedLine;
     if (!line.isReturnable) throw unprocessable('ITEM_NOT_RETURNABLE', `${line.productName} cannot be returned from the app. Please call the shop.`, { orderItemId: line.id });
+    const view = evaluation.items.find((candidate) => candidate.orderItemId === line.id);
+    if (!view || view.returnableQuantity === 0) {
+      throw unprocessable('ITEM_NOT_RETURNABLE', `The time to return ${line.productName} has passed. Please call the shop if something is wrong.`, { orderItemId: line.id, lastDay: view?.lastDay ?? null });
+    }
   }
   return quoteRefund({
     order,

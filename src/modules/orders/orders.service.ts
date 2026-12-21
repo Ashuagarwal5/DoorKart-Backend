@@ -1,15 +1,16 @@
-import { resolveOrderOffers, physicalLines } from '../catalog/product-offers.js';
+import { resolveOrderOffers, physicalLines, type OfferTerms } from '../catalog/product-offers.js';
 import type { Prisma } from '../../generated/prisma/client.js';
 import { AppError, conflict, notFound, unauthenticated, unprocessable } from '../../lib/errors.js';
 import { cancelledBy } from '../../lib/order-cancel.js';
-import { calculateOrderTotals } from '../../lib/pricing.js';
+import { calculateDeliveryBreakdown, calculateOrderTotals } from '../../lib/pricing.js';
+import { openBoxEnabled, readSettings, returnPolicy } from '../settings/settings.service.js';
 import { pageArgs, pageResult, type PageParams } from '../../lib/pagination.js';
 import { prisma, type TransactionClient } from '../../lib/prisma.js';
 import { emitOrderStatusEvent } from '../notifications/emitters.js';
 import { createRequestFingerprint } from './fingerprint.js';
 import { addStatusHistory, claimStatusChange, releaseReservations } from './order-lifecycle.js';
 import { generateTrackingToken, hashTrackingToken, issueOrderNumber, matchesTrackingToken } from './order-number.js';
-import type { CreateOrderInput } from './orders.schemas.js';
+import type { CreateOrderInput, QuoteInput } from './orders.schemas.js';
 
 /**
  * Unconfirmed orders one account may hold at once. Each reserves stock without any payment,
@@ -54,6 +55,10 @@ function toPublicOrder(order: OrderWithRelations) {
       unitPricePaise: item.unitPricePaise,
       quantity: item.quantity,
       lineTotalPaise: item.lineTotalPaise,
+      // The terms this line was bought with (null on lines from before they were kept).
+      isReturnable: item.isReturnable,
+      returnWindowDays: item.returnWindowDays,
+      deliveryChargeMode: item.deliveryChargeMode,
     })),
     subtotalPaise: order.subtotalPaise,
     deliveryChargePaise: order.deliveryChargePaise,
@@ -141,13 +146,41 @@ async function reservationFailure(
  * error rolls all of it back, including stock reservations and the order number, so a
  * partial order can never exist.
  */
+/**
+ * The delivery area of an order or quote, refused when it does not exist, is switched off, or does not serve the
+ * pincode (when one is given). A missing configured pincode cannot establish serviceability.
+ */
+async function deliveryAreaFor(tx: TransactionClient, deliveryAreaId: string, pincode: string | undefined) {
+  const area = await tx.deliveryArea.findUnique({ where: { id: deliveryAreaId } });
+  if (!area) {
+    throw notFound('DELIVERY_AREA_NOT_FOUND', 'This delivery area does not exist.');
+  }
+  if (!area.isActive) {
+    throw conflict('DELIVERY_AREA_UNAVAILABLE', `We no longer deliver to ${area.name}.`);
+  }
+  if (pincode !== undefined && (area.pincode === null || area.pincode !== pincode)) {
+    throw unprocessable(
+      'DELIVERY_PINCODE_UNSUPPORTED',
+      'Delivery is unavailable for this pincode in the selected area. Check your address or choose another delivery area.'
+    );
+  }
+  return area;
+}
+
+/** What new order lines copy from the shop's settings: the default return window and the open-box switch. */
+async function currentOfferTerms(): Promise<OfferTerms> {
+  const settings = await readSettings();
+  return { defaultReturnDays: returnPolicy(settings).windowDays, openBoxEnabled: openBoxEnabled(settings) };
+}
+
 async function placeOrder(
   tx: TransactionClient,
   input: CreateOrderInput,
   requestFingerprint: string,
   now: Date,
   accountId: string,
-  trackingToken: string
+  trackingToken: string,
+  terms: OfferTerms
 ): Promise<OrderWithRelations> {
   // Serializes this account's orders, so parallel requests cannot all pass the count.
   await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${accountId} FOR UPDATE`;
@@ -158,23 +191,8 @@ async function placeOrder(
     );
   }
 
-  const area = await tx.deliveryArea.findUnique({ where: { id: input.deliveryAreaId } });
-  if (!area) {
-    throw notFound('DELIVERY_AREA_NOT_FOUND', 'This delivery area does not exist.');
-  }
-  if (!area.isActive) {
-    throw conflict('DELIVERY_AREA_UNAVAILABLE', `We no longer deliver to ${area.name}.`);
-  }
-  // A missing configured pincode cannot establish serviceability. Validate before
-  // reserving stock; successful idempotent replays still return the original order.
-  if (area.pincode === null || area.pincode !== input.address.pincode) {
-    throw unprocessable(
-      'DELIVERY_PINCODE_UNSUPPORTED',
-      'Delivery is unavailable for this pincode in the selected area. Check your address or choose another delivery area.'
-    );
-  }
-
-  const offers = await resolveOrderOffers(tx, input.items);
+  const area = await deliveryAreaFor(tx, input.deliveryAreaId, input.address.pincode);
+  const offers = await resolveOrderOffers(tx, input.items, terms);
   const stockLines = physicalLines(offers);
   for (const item of stockLines) {
     if (!(await tryReserveStock(tx, item.productId, item.quantity))) throw await reservationFailure(tx, item.productId, item.quantity);
@@ -311,7 +329,8 @@ export async function createOrder(
 
   try {
     const trackingToken = generateTrackingToken();
-    const order = await prisma.$transaction((tx) => placeOrder(tx, input, fingerprint, new Date(), accountId, trackingToken));
+    const terms = await currentOfferTerms();
+    const order = await prisma.$transaction((tx) => placeOrder(tx, input, fingerprint, new Date(), accountId, trackingToken, terms));
     return { order: toPlacedOrder(order, trackingToken), created: true };
   } catch (error) {
     // Two copies of the same request can run at once. The loser fails, either on the
@@ -324,6 +343,53 @@ export async function createOrder(
     throw error;
   }
 }
+
+/**
+ * What the cart would cost if ordered now, worked out exactly as placing the order would: the same area and pincode
+ * checks, prices, minimum quantities, stock and delivery charge, with nothing reserved or written. A rule the order
+ * would break gives the same error placing it would; only the area's minimum order is reported instead, so the
+ * checkout can say how much more to add.
+ */
+export async function quoteOrder(input: QuoteInput) {
+  const terms = { ...(await currentOfferTerms()), lock: false };
+  return prisma.$transaction(async (tx) => {
+    const area = await deliveryAreaFor(tx, input.deliveryAreaId, input.pincode);
+    const offers = await resolveOrderOffers(tx, input.items, terms);
+    for (const line of physicalLines(offers)) {
+      const stock = await tx.product.findUnique({ where: { id: line.productId }, select: { isActive: true, allowBackorder: true, stockQuantity: true, reservedQuantity: true } });
+      if (!stock || !stock.isActive || (!stock.allowBackorder && stock.stockQuantity - stock.reservedQuantity < line.quantity)) {
+        throw await reservationFailure(tx, line.productId, line.quantity);
+      }
+    }
+    const totals = calculateOrderTotals(offers, area);
+    const delivery = calculateDeliveryBreakdown(totals.subtotalPaise, area, offers);
+    const shortfall = area.minimumOrderPaise !== null ? Math.max(area.minimumOrderPaise - totals.subtotalPaise, 0) : 0;
+    return {
+      items: offers.map((offer) => ({
+        productId: offer.productId,
+        variantId: offer.variantId,
+        productName: offer.productName,
+        quantity: offer.quantity,
+        unitPricePaise: offer.unitPricePaise,
+        lineTotalPaise: offer.lineTotalPaise,
+        deliveryChargeMode: offer.deliveryChargeMode,
+        deliveryChargePaise: offer.deliveryChargePaise,
+      })),
+      ...totals,
+      delivery: {
+        ...delivery,
+        // Items whose own charge stays even when the area's free-delivery threshold is reached.
+        customItems: offers
+          .filter((offer) => offer.deliveryChargeMode === 'CUSTOM')
+          .map((offer) => ({ productId: offer.productId, productName: offer.productName, chargePaise: offer.deliveryChargePaise })),
+      },
+      minimumOrderPaise: area.minimumOrderPaise,
+      minimumOrderShortfallPaise: shortfall,
+    };
+  });
+}
+
+export type OrderQuote = Awaited<ReturnType<typeof quoteOrder>>;
 
 /** Loads an order only for a caller holding its tracking token. */
 async function findAuthorizedOrder(

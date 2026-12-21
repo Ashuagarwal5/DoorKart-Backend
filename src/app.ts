@@ -21,6 +21,7 @@ import { healthRouter } from './modules/health/health.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
 import { publicReviewsRouter } from './modules/reviews/reviews.routes.js';
 import { TRACKING_TOKEN_HEADER } from './modules/orders/orders.schemas.js';
+import { APP_VERSION_HEADER, requireSupportedAppVersion } from './modules/app-version/app-version.js';
 import { createAccountReturnsRouter, DEFAULT_RETURN_REQUEST_RATE_LIMIT } from './modules/returns/customer-returns.routes.js';
 
 const API_PREFIX = '/api/v1';
@@ -52,7 +53,7 @@ export function createApp(options: AppOptions = {}): Express {
       // The admin panel signs in with a cookie, which browsers only send cross-origin when
       // the server opts in. The origin above is a list or a reflected value, never "*".
       credentials: true,
-      allowedHeaders: ['Content-Type', 'Authorization', TRACKING_TOKEN_HEADER],
+      allowedHeaders: ['Content-Type', 'Authorization', TRACKING_TOKEN_HEADER, APP_VERSION_HEADER],
       exposedHeaders: ['Idempotent-Replayed'],
     })
   );
@@ -96,6 +97,11 @@ export function createApp(options: AppOptions = {}): Express {
     app.use(`${API_PREFIX}/orders/:orderNumber`, trackingRateLimiter(trackingLimit));
   }
 
+  // Customer routes only (never admin or rider): an outdated customer app is asked to update (426).
+  app.use(
+    ['/categories', '/brands', '/products', '/shop', '/delivery-areas', '/checkout', '/orders', '/auth', '/account'].map((path) => `${API_PREFIX}${path}`),
+    requireSupportedAppVersion
+  );
   app.use(API_PREFIX, catalogRouter);
   app.use(API_PREFIX, publicReviewsRouter);
   app.use(API_PREFIX, ordersRouter);

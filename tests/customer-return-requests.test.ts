@@ -133,8 +133,12 @@ describe('who can ask, and when', () => {
     await prisma.order.update({ where: { id: order.id }, data: { deliveredAt: new Date(today.getTime() - 7 * DAY_MS - 60_000) } });
     expect((await view(order)).body.data.eligibility.blockedReason).toBe('WINDOW_CLOSED');
     expect((await ask(order)).body.error.details).toEqual({ reason: 'WINDOW_CLOSED' });
-    // The shop gives 10 days instead.
+    // The shop gives 10 days instead. Lines keep the 7 days they were bought with (platform Phase B), so this
+    // order stays closed...
     await prisma.setting.create({ data: { key: 'returns.windowDays', value: '10' } });
+    expect((await view(order)).body.data.eligibility.blockedReason).toBe('WINDOW_CLOSED');
+    // ...while lines from before purchase-time days were kept (null) follow the shop's current setting.
+    await prisma.orderItem.updateMany({ where: { orderId: order.id }, data: { returnWindowDays: null } });
     expect((await view(order)).body.data.eligibility).toMatchObject({ canRequest: true, windowDays: 10 });
   });
 

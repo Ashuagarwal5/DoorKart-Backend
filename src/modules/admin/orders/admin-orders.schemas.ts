@@ -50,9 +50,21 @@ export const changeOrderStatusBodySchema = z
     path: ['note'],
   });
 
+/** A correction with its required reason (undoing a cash collection). */
+export const correctionReasonBodySchema = z.strictObject({
+  /** Required: the reason is the only record of why the order was changed. */
+  reason: z.string().trim().min(5, 'Give a reason of at least 5 characters.').max(300),
+});
+
 export const reopenDeliveryBodySchema = z.strictObject({
   /** Required: the reason is the only record of why a delivered order was changed. */
   reason: z.string().trim().min(5, 'Give a reason of at least 5 characters.').max(300),
+  /**
+   * Did the goods come back to the shop? true: a genuine redelivery follows and the return windows start again at
+   * the next delivery. false: only the status is corrected and the windows keep their start. Left out by older
+   * panels, which means true (the earlier behaviour).
+   */
+  goodsReturned: z.boolean().optional(),
 });
 
 export const recordPaymentBodySchema = z.strictObject({

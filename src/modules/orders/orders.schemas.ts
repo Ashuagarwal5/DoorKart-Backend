@@ -28,6 +28,27 @@ const optionalText = (maxLength: number) =>
  * sending its own prices, totals or delivery charge. Those are only ever computed here,
  * from database values.
  */
+/** The cart lines of an order or a quote: one line per product pack, never a price. */
+const orderItemsSchema = z
+  .array(
+    z.strictObject({
+      productId: z.string().trim().min(1).max(100),
+      variantId: z.string().trim().min(1).max(100).optional(),
+      quantity: z.number().int().min(1).max(MAX_QUANTITY_PER_LINE),
+    })
+  )
+  .min(1, 'The cart is empty')
+  .max(MAX_LINES_PER_ORDER)
+  .refine(
+    (items) => new Set(items.map((item) => JSON.stringify([item.productId, item.variantId ?? null]))).size === items.length,
+    'Each product pack may appear only once'
+  );
+
+const pincodeSchema = z
+  .string()
+  .trim()
+  .regex(/^[1-9]\d{5}$/, 'Pincode must be 6 digits');
+
 export const createOrderBodySchema = z.strictObject({
   clientRequestId: z
     .string()
@@ -44,26 +65,10 @@ export const createOrderBodySchema = z.strictObject({
     addressLine2: optionalText(200),
     landmark: optionalText(200),
     city: z.string().trim().min(1).max(100),
-    pincode: z
-      .string()
-      .trim()
-      .regex(/^[1-9]\d{5}$/, 'Pincode must be 6 digits'),
+    pincode: pincodeSchema,
   }),
   deliveryAreaId: z.string().trim().min(1).max(100),
-  items: z
-    .array(
-      z.strictObject({
-        productId: z.string().trim().min(1).max(100),
-        variantId: z.string().trim().min(1).max(100).optional(),
-        quantity: z.number().int().min(1).max(MAX_QUANTITY_PER_LINE),
-      })
-    )
-    .min(1, 'The cart is empty')
-    .max(MAX_LINES_PER_ORDER)
-    .refine(
-      (items) => new Set(items.map((item) => JSON.stringify([item.productId, item.variantId ?? null]))).size === items.length,
-      'Each product pack may appear only once'
-    ),
+  items: orderItemsSchema,
   paymentMethod: z.enum(['COD']),
   /**
    * The total the customer was shown. It is never used as a price: the order is refused when
@@ -74,6 +79,18 @@ export const createOrderBodySchema = z.strictObject({
 });
 
 export type CreateOrderInput = z.infer<typeof createOrderBodySchema>;
+
+/**
+ * A price check before placing an order: the same items and delivery area, nothing written. The pincode is
+ * optional so the checkout can price the cart before the address is complete; when sent, it is checked like an order.
+ */
+export const quoteBodySchema = z.strictObject({
+  deliveryAreaId: z.string().trim().min(1).max(100),
+  pincode: pincodeSchema.optional(),
+  items: orderItemsSchema,
+});
+
+export type QuoteInput = z.infer<typeof quoteBodySchema>;
 
 export const orderNumberParamsSchema = z.object({
   orderNumber: z

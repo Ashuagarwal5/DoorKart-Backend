@@ -8,10 +8,11 @@ import { getAccount, requireAccount } from '../../middleware/account-auth.js';
 import {
   createOrderBodySchema,
   orderNumberParamsSchema,
+  quoteBodySchema,
   TRACKING_TOKEN_HEADER,
   trackingTokenSchema,
 } from './orders.schemas.js';
-import { cancelOrder, createOrder, getOrder } from './orders.service.js';
+import { cancelOrder, createOrder, getOrder, quoteOrder } from './orders.service.js';
 import { PostgresRateLimitStore } from '../../lib/rate-limit-store.js';
 
 export const ordersRouter = Router();
@@ -40,6 +41,27 @@ const orderLimiter = rateLimit({
   handler: (_req, _res, next) => {
     next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many orders in a short time. Please wait a few minutes.'));
   },
+});
+
+/** Per address: the checkout asks for a price when the cart or address changes, a few times a minute at most. */
+const quoteLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  store: new PostgresRateLimitStore('checkout-quote:address'),
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => env.isTest,
+  handler: (_req, _res, next) => {
+    next(new AppError(429, 'TOO_MANY_REQUESTS', 'Too many price checks in a short time. Please wait a moment.'));
+  },
+});
+
+/**
+ * The exact total the cart would be charged now, worked out the same way as placing the order, with nothing written.
+ * Not under /orders, so the tracking-link limit never counts it.
+ */
+ordersRouter.post('/checkout/quote', quoteLimiter, async (req, res) => {
+  sendSuccess(res, await quoteOrder(quoteBodySchema.parse(req.body)));
 });
 
 ordersRouter.post('/orders', requireAccount, orderLimiter, async (req, res) => {

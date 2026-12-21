@@ -69,6 +69,14 @@ const productFields = {
     .int('Enter a whole number')
     .min(1, 'The minimum order quantity is at least 1')
     .max(MAX_MIN_ORDER_QUANTITY, `The minimum order quantity can be at most ${MAX_MIN_ORDER_QUANTITY}, the most one order may contain`),
+  /** The product's part in the order's one delivery charge: the area's (DEFAULT), none (FREE) or its own (CUSTOM). */
+  deliveryChargeMode: z.enum(['DEFAULT', 'FREE', 'CUSTOM']),
+  /** CUSTOM only: at least Rs 1 (100 paise). Null for the other modes. */
+  deliveryChargePaise: z.number().int().min(100, 'A custom delivery charge is at least Rs 1').max(MAX_PAISE).nullable(),
+  /** Days customers may ask to return it after delivery; null = the shop-wide default. */
+  returnWindowDays: z.number().int().min(1, 'From 1 to 60 days').max(60, 'From 1 to 60 days').nullable(),
+  /** Whether it may be inspected at the door. Only promised to customers once open-box delivery is switched on. */
+  openBoxDelivery: z.boolean(),
   isFeatured: z.boolean(),
   isNew: z.boolean(),
   isActive: z.boolean(),
@@ -133,6 +141,12 @@ const saleRefinement = (body: SaleInput, context: z.RefinementCtx) => {
 };
 
 /** A selling price above the MRP is almost always a typo, so it is rejected. */
+/** A custom delivery charge needs its amount; the other modes take none. */
+const customDeliveryCharge = {
+  path: ['deliveryChargePaise'],
+  message: 'Enter the delivery charge for "Custom", and leave it empty for "Default" or "Free"',
+};
+
 const sellingPriceWithinMrp = {
   message: 'The selling price cannot be higher than the MRP',
   path: ['sellingPricePaise'],
@@ -155,6 +169,10 @@ export const createProductBodySchema = z
     stockQuantity: z.number().int().min(0).max(MAX_UNITS).default(0),
     lowStockThreshold: productFields.lowStockThreshold.default(5),
     minOrderQuantity: productFields.minOrderQuantity.default(1),
+    deliveryChargeMode: productFields.deliveryChargeMode.default('DEFAULT'),
+    deliveryChargePaise: productFields.deliveryChargePaise.default(null),
+    returnWindowDays: productFields.returnWindowDays.default(null),
+    openBoxDelivery: productFields.openBoxDelivery.default(false),
     isFeatured: productFields.isFeatured.default(false),
     isNew: productFields.isNew.default(false),
     isActive: productFields.isActive.default(true),
@@ -177,6 +195,7 @@ export const createProductBodySchema = z
     message: 'A combo cannot take backorders: its stock comes from its contents',
   })
   .refine((body) => body.sellingPricePaise <= body.mrpPaise, sellingPriceWithinMrp)
+  .refine((body) => (body.deliveryChargeMode === 'CUSTOM') === (body.deliveryChargePaise !== null), customDeliveryCharge)
   .superRefine(saleRefinement)
   .refine(body => body.kind === 'COMBO' ? Boolean(body.comboComponents) && body.stockQuantity === 0 : body.comboComponents === undefined, {path:['comboComponents'],message:'Combos require contents and zero opening stock. Ordinary products cannot have combo contents.'});
 
@@ -197,6 +216,10 @@ export const updateProductBodySchema = z
     sellingPricePaise: productFields.sellingPricePaise,
     lowStockThreshold: productFields.lowStockThreshold,
     minOrderQuantity: productFields.minOrderQuantity,
+    deliveryChargeMode: productFields.deliveryChargeMode,
+    deliveryChargePaise: productFields.deliveryChargePaise,
+    returnWindowDays: productFields.returnWindowDays,
+    openBoxDelivery: productFields.openBoxDelivery,
     isFeatured: productFields.isFeatured,
     isNew: productFields.isNew,
     isActive: productFields.isActive,
@@ -228,7 +251,7 @@ export const updateProductBodySchema = z
 type CreateProductParsed = z.infer<typeof createProductBodySchema>;
 /** Fields added after the first release; scripts that create products may leave them out. */
 type OptionalCreateField =
-  | 'allowBackorder' | 'isReturnable' | 'minOrderQuantity' | 'salePricePaise' | 'saleStartsAt' | 'saleEndsAt' | 'procurementCostPaise' | 'gstRatePercent' | 'hsnCode'
+  | 'allowBackorder' | 'isReturnable' | 'minOrderQuantity' | 'deliveryChargeMode' | 'deliveryChargePaise' | 'returnWindowDays' | 'openBoxDelivery' | 'salePricePaise' | 'saleStartsAt' | 'saleEndsAt' | 'procurementCostPaise' | 'gstRatePercent' | 'hsnCode'
   | 'weightGrams' | 'lengthMm' | 'widthMm' | 'heightMm';
 export type CreateProductBody = Omit<CreateProductParsed, 'kind' | OptionalCreateField> &
   Partial<Pick<CreateProductParsed, OptionalCreateField>> & { kind?: 'STANDARD' | 'COMBO' };

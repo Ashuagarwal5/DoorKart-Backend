@@ -120,6 +120,12 @@ function toDetail(order: DetailedOrder) {
       unitPricePaise: item.unitPricePaise,
       quantity: item.quantity,
       lineTotalPaise: item.lineTotalPaise,
+      // The terms the line was bought with (null on lines from before they were kept: the old rules apply).
+      isReturnable: item.isReturnable,
+      returnWindowDays: item.returnWindowDays,
+      deliveryChargeMode: item.deliveryChargeMode,
+      deliveryChargePaise: item.deliveryChargePaise,
+      openBoxPromised: item.openBoxPromised,
     })),
     subtotalPaise: order.subtotalPaise,
     deliveryChargePaise: order.deliveryChargePaise,
@@ -160,6 +166,8 @@ function toDetail(order: DetailedOrder) {
     updatedAt: order.updatedAt,
     cancelledAt: order.cancelledAt,
     deliveredAt: order.deliveredAt,
+    // Where return windows count from: the first delivery, kept through a status-only correction.
+    returnWindowStartsAt: order.returnWindowStartsAt,
     paymentCollectedAt: order.paymentCollectedAt,
   };
 }
@@ -439,6 +447,9 @@ export async function changeOrderStatusInTx(
       await releaseReservations(tx, id, items, admin.id);
     } else {
       await recordSale(tx, id, items, admin.id);
+      // Return windows start at the first delivery. A reopened order whose goods stayed with the customer keeps
+      // that start; one whose goods came back had it cleared, so this genuine redelivery starts it again.
+      await tx.order.updateMany({ where: { id, returnWindowStartsAt: null }, data: { returnWindowStartsAt: now } });
     }
   }
 
@@ -459,12 +470,17 @@ export async function changeOrderStatusInTx(
 export async function reopenDeliveredOrder(
   id: string,
   reason: string,
-  admin: AdminContext
+  admin: AdminContext,
+  /**
+   * Did the goods come back to the shop? Yes: the next delivery is a genuine redelivery and starts the return
+   * windows again. No: only the status is corrected, and the windows keep counting from the first delivery.
+   */
+  goodsReturned = true
 ): Promise<AdminOrderDetail> {
   await prisma.$transaction(async (tx) => {
     const { count } = await tx.order.updateMany({
       where: { id, orderStatus: 'DELIVERED', paymentStatus: 'PENDING' },
-      data: { orderStatus: 'OUT_FOR_DELIVERY', deliveredAt: null },
+      data: { orderStatus: 'OUT_FOR_DELIVERY', deliveredAt: null, ...(goodsReturned ? { returnWindowStartsAt: null } : {}) },
     });
 
     if (count === 0) {
@@ -497,7 +513,7 @@ export async function reopenDeliveredOrder(
       where: { orderId: id },
       select: { productId: true, quantity: true, components: { select: { productId: true, unitsPerPack: true } } },
     });
-    const note = `Delivery correction by ${admin.name}: ${reason}`.slice(0, 500);
+    const note = `Delivery correction by ${admin.name}${goodsReturned ? '' : ' (goods stayed with the customer)'}: ${reason}`.slice(0, 500);
     await reverseSale(tx, id, items, note, admin.id);
     const history = await addStatusHistory(tx, id, 'OUT_FOR_DELIVERY', `Correction: ${reason}`.slice(0, 500), admin.id);
     await emitDeliveryReopened(tx, id, history.id);

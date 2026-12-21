@@ -5,7 +5,7 @@
  * `orders.autoCancelSince`, which no screen can see or change).
  */
 
-export type SettingGroup = 'shop' | 'orders' | 'returns' | 'email' | 'google' | 'signin' | 'reviews';
+export type SettingGroup = 'shop' | 'orders' | 'returns' | 'app' | 'email' | 'google' | 'signin' | 'reviews';
 export type SettingType = 'text' | 'email' | 'number' | 'boolean' | 'password';
 
 export type SettingDefinition = {
@@ -41,6 +41,12 @@ export const SETTING_GROUPS: { id: SettingGroup; title: string; description: str
     title: 'Returns',
     description:
       'Signed-in customers can ask to return items from a delivered, fully paid order in the app. A request never moves stock or money by itself: the shop approves, collects the goods and refunds as usual. Products marked "Not returnable" when they were bought cannot be requested; staff can still open any return.',
+  },
+  {
+    id: 'app',
+    title: 'Customer app',
+    description:
+      'Ask customers on an outdated DoorKart app to update it. Only app versions that report their version can be asked: every build from this version on does. Leave the minimum empty to serve every version.',
   },
   {
     id: 'signin',
@@ -158,6 +164,14 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     defaultValue: '7',
     min: 1,
     max: 60,
+  },
+  {
+    key: 'app.customerMinVersion',
+    group: 'app',
+    label: 'Oldest app version customers may use',
+    description: 'For example 1.2.0. Older apps are shown "Please update DoorKart" and cannot order until they update. Empty = no minimum.',
+    placeholder: '1.0.0',
+    type: 'text',
   },
   {
     key: 'auth.emailEnabled',

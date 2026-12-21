@@ -56,6 +56,10 @@ function toAdminProduct(product: ProductWithRelations) {
     availableQuantity,
     lowStockThreshold: product.lowStockThreshold,
     minOrderQuantity: product.minOrderQuantity,
+    deliveryChargeMode: product.deliveryChargeMode,
+    deliveryChargePaise: product.deliveryChargePaise,
+    returnWindowDays: product.returnWindowDays,
+    openBoxDelivery: product.openBoxDelivery,
     isLowStock: product.kind === 'STANDARD' && availableQuantity <= product.lowStockThreshold,
     isActive: product.isActive,
     isFeatured: product.isFeatured,
@@ -270,6 +274,10 @@ export async function createProduct(body: CreateProductBody, admin: AdminContext
         stockQuantity: body.stockQuantity,
         lowStockThreshold: body.lowStockThreshold,
         minOrderQuantity: body.minOrderQuantity ?? 1,
+        deliveryChargeMode: body.deliveryChargeMode ?? 'DEFAULT',
+        deliveryChargePaise: body.deliveryChargeMode === 'CUSTOM' ? (body.deliveryChargePaise ?? null) : null,
+        returnWindowDays: body.returnWindowDays ?? null,
+        openBoxDelivery: body.openBoxDelivery ?? false,
         isFeatured: body.isFeatured,
         isNew: body.isNew,
         isActive: body.isActive,
@@ -375,6 +383,17 @@ export async function updateProduct(id: string, body: UpdateProductBody) {
           `Open orders need ${current.reservedQuantity - current.stockQuantity} more units than are in stock. Add that stock before turning backorders off.`,
           { stockQuantity: current.stockQuantity, reservedQuantity: current.reservedQuantity }
         );
+      }
+      // The delivery charge mode and amount go together: another mode clears the amount, Custom needs one.
+      if (fields.deliveryChargeMode !== undefined || fields.deliveryChargePaise !== undefined) {
+        const mode = fields.deliveryChargeMode ?? current.deliveryChargeMode;
+        const amount = fields.deliveryChargePaise !== undefined ? fields.deliveryChargePaise : current.deliveryChargePaise;
+        if (mode === 'CUSTOM' && amount === null) {
+          throw new AppError(400, 'VALIDATION_ERROR', 'Enter the custom delivery charge.', [
+            { field: 'deliveryChargePaise', message: 'Enter the delivery charge for "Custom"' },
+          ]);
+        }
+        fields.deliveryChargePaise = mode === 'CUSTOM' ? amount : null;
       }
       await tx.product.update({ where: { id }, data: dropOldSale ? { ...fields, salePricePaise: null, saleStartsAt: null, saleEndsAt: null } : fields });
       if (images !== undefined) {

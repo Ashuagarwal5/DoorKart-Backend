@@ -67,6 +67,13 @@ model Category {
   @@index([parentId])
 }
 
+// A product's part in the order's one delivery charge. The order pays the highest that applies, once.
+enum DeliveryChargeMode {
+  DEFAULT
+  FREE
+  CUSTOM
+}
+
 enum ProductKind {
   STANDARD
   COMBO
@@ -104,6 +111,15 @@ model Product {
   // packs included (a pack line counts quantity x unitsPerPack). A combo's own value counts combo units. A CHECK in
   // the migration keeps it between 1 and 100, the most one order line may ask for.
   minOrderQuantity  Int      @default(1)
+  // How this product affects the order's single delivery charge (see lib/pricing.ts): the area's charge (DEFAULT),
+  // none (FREE) or its own amount (CUSTOM, deliveryChargePaise >= 100). CHECKs in the migration keep them together.
+  deliveryChargeMode  DeliveryChargeMode @default(DEFAULT)
+  deliveryChargePaise Int?
+  // Days a customer may ask to return it after delivery; null = the shop-wide default (Settings, returns.windowDays).
+  returnWindowDays    Int?
+  // Whether the customer may inspect it at the door before accepting it. Only promised to customers while the
+  // shop's open-box switch (delivery.openBoxEnabled) is on; copied onto each order line as openBoxPromised.
+  openBoxDelivery     Boolean  @default(false)
   // STANDARD only: keep taking orders at zero stock. reservedQuantity may then exceed
   // stockQuantity, and the order can only be delivered once the stock has arrived.
   allowBackorder    Boolean  @default(false)
@@ -239,6 +255,9 @@ model Order {
   cancelledAt        DateTime?
   // Set when an admin marks the order DELIVERED. Revenue and "delivered today" use this.
   deliveredAt        DateTime?
+  // Return windows count from here. Set at the first delivery; a reopen keeps it when the goods stayed with the
+  // customer (a status correction) and clears it when they came back to the shop (a genuine redelivery follows).
+  returnWindowStartsAt DateTime?
   // Set when the order becomes fully paid (paymentStatus COLLECTED).
   paymentCollectedAt DateTime?
   // Money received for the order so far, net of advance refunds and reversals: the sum of its
@@ -289,6 +308,13 @@ model OrderItem {
   lineTotalPaise Int
   // The product's return setting when it was bought (lines from before it existed count as returnable).
   isReturnable   Boolean @default(true)
+  // Purchase-time copies, so later product edits never change what was bought. Null on lines from before they
+  // existed: those keep the old rules (the shop-wide return window; the area charge; no open-box promise).
+  deliveryChargeMode  DeliveryChargeMode?
+  deliveryChargePaise Int?
+  // The return window in days that applied when bought (the shop default already resolved into a number).
+  returnWindowDays    Int?
+  openBoxPromised     Boolean?
 
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product Product @relation(fields: [productId], references: [id], onDelete: Restrict)

@@ -7,6 +7,7 @@ import {
   changeOrderStatusBodySchema,
   listOrdersQuerySchema,
   recordPaymentBodySchema,
+  correctionReasonBodySchema,
   reopenDeliveryBodySchema,
 } from './admin-orders.schemas.js';
 import {
@@ -87,7 +88,7 @@ adminOrdersRouter.post('/:id/payments/:paymentId/reverse', requireRole('SUPER_AD
 /** Fixes cash marked collected by mistake. Super admin only; a reason is required. */
 adminOrdersRouter.post('/:id/undo-collection', requireRole('SUPER_ADMIN'), async (req, res) => {
   const { id } = idParamsSchema.parse(req.params);
-  const body = reopenDeliveryBodySchema.parse(req.body);
+  const body = correctionReasonBodySchema.parse(req.body);
   sendSuccess(res, await undoCashCollection(id, body.reason, getAdmin(res)));
 });
 
@@ -95,5 +96,5 @@ adminOrdersRouter.post('/:id/undo-collection', requireRole('SUPER_ADMIN'), async
 adminOrdersRouter.post('/:id/reopen-delivery', requireRole('SUPER_ADMIN'), async (req, res) => {
   const { id } = idParamsSchema.parse(req.params);
   const body = reopenDeliveryBodySchema.parse(req.body);
-  sendSuccess(res, await reopenDeliveredOrder(id, body.reason, getAdmin(res)));
+  sendSuccess(res, await reopenDeliveredOrder(id, body.reason, getAdmin(res), body.goodsReturned ?? true));
 });
