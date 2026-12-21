@@ -1,4 +1,5 @@
 import { AppError } from '../../lib/errors.js';
+import { validPoint, type GeoPoint } from '../../lib/geo.js';
 import { prisma, type TransactionClient } from '../../lib/prisma.js';
 import { decryptSecret, encryptSecret } from '../../lib/secrets.js';
 import {
@@ -278,6 +279,8 @@ export type ShopInfo = {
   hours: string | null;
   privacyPolicyUrl: string | null;
   termsUrl: string | null;
+  /** Where the shop is, when the admin set it: the app opens its map pin picker there. */
+  location: GeoPoint | null;
 };
 
 /** The shop details customers may see. Empty boxes become null so the app can hide them. */
@@ -292,7 +295,15 @@ export function shopInfo(settings: SettingsReader): ShopInfo {
     hours: text('shop.hours'),
     privacyPolicyUrl: text('shop.privacyPolicyUrl'),
     termsUrl: text('shop.termsUrl'),
+    location: shopPoint(settings),
   };
+}
+
+/** The shop location setting, or null when either half is missing or not a valid point. */
+export function shopPoint(settings: SettingsReader): GeoPoint | null {
+  const latitude = settings.text('shop.latitude').trim();
+  const longitude = settings.text('shop.longitude').trim();
+  return latitude === '' || longitude === '' ? null : validPoint(Number(latitude), Number(longitude));
 }
 
 export type AutoCancelConfig = {

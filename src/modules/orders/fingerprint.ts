@@ -31,7 +31,7 @@ export function createRequestFingerprint(input: CreateOrderInput): string {
     return createHash('sha256').update(JSON.stringify([
       'v3-address',
       [customer.fullName, customer.mobile],
-      [address.addressLine1, address.addressLine2, address.landmark, address.city, address.pincode, address.state ?? null, address.deliveryInstructions ?? null, address.latitude ?? null, address.longitude ?? null],
+      [address.addressLine1, address.addressLine2, address.landmark, address.city, address.pincode, address.state ?? null, address.deliveryInstructions ?? null, address.latitude ?? null, address.longitude ?? null, ...(address.pinPincode ? [address.pinPincode] : [])],
       input.deliveryAreaId ?? null,
       input.items.map((item) => [item.productId, item.variantId ?? null, item.quantity]).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
       input.paymentMethod,

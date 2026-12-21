@@ -78,7 +78,9 @@ export const createOrderBodySchema = z.strictObject({
     /** Shown to the rider and the shop, never printed on invoices. */
     deliveryInstructions: optionalText(200),
     ...pinFields,
-  }).refine(bothOrNeither, pinMessage),
+    /** The pincode the customer's phone read from the map pin, when it could: only to warn staff of a mismatch. */
+    pinPincode: pincodeSchema.optional(),
+  }).refine(bothOrNeither, pinMessage).refine((address) => address.pinPincode === undefined || address.latitude !== undefined, { message: 'pinPincode comes with a map pin', path: ['pinPincode'] }),
   /**
    * Sent by app versions that still pick an area: it must then serve the pincode. Newer apps leave it out and the
    * server finds the area from the address.

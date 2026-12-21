@@ -870,9 +870,9 @@ const paths: Record<string, Record<string, Json>> = {
   '/shop': {
     get: operation({
       tag: 'Catalog', summary: 'Shop contact details', security: 'none',
-      description: 'The shop\'s public contact details, edited in the admin panel under Settings.',
+      description: 'The shop\'s public contact details, edited in the admin panel under Settings. `location` is the shop\'s map point (null until set): the app opens its map pin picker there.',
       data: { type: 'object', additionalProperties: true },
-      example: { name: 'DoorKart', phone: '+919876543210', email: 'support@doorkart.in', address: '12, Gandhi Nagar, Pune' },
+      example: { name: 'DoorKart', phone: '+919876543210', email: 'support@doorkart.in', address: '12, Gandhi Nagar, Pune', location: { latitude: 18.516726, longitude: 73.856255 } },
       errors: [429],
     }),
   },
@@ -1181,6 +1181,16 @@ const paths: Record<string, Record<string, Json>> = {
             paymentMethod: 'COD',
           },
         },
+        withMapPin: {
+          summary: 'Own address with a map pin (the server finds the area; a pinPincode that differs from the pincode flags the order for staff)',
+          value: {
+            clientRequestId: 'app-3c4d5e6f-7081-4293-a4b5-c6d7e8f90a1b',
+            customer: { fullName: 'Asha Sharma', mobile: '9876543210' },
+            address: { addressLine1: '12, Gandhi Nagar', city: 'Pune', pincode: '411001', deliveryInstructions: 'Ring twice, blue gate', latitude: 18.516726, longitude: 73.856255, pinPincode: '411001' },
+            items: [{ productId: PRODUCT_ID, quantity: 2 }],
+            paymentMethod: 'COD',
+          },
+        },
         withPackVariant: {
           summary: 'Several lines, one with a pack size',
           value: {
@@ -1294,7 +1304,7 @@ const paths: Record<string, Record<string, Json>> = {
   '/admin/orders/{id}': {
     get: operation({
       tag: 'Admin: Orders', summary: 'Order details', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
-      description: '`allowedNextStatuses` and `canCollectPayment` tell the panel exactly which buttons to offer.',
+      description: '`allowedNextStatuses` and `canCollectPayment` tell the panel exactly which buttons to offer. `pinPincodeMismatch` is true when the pincode the customer\'s phone read from their map pin differs from the typed one: check the address before delivery.',
       data: ref('AdminOrder'), example: exampleAdminOrderDetail, errors: [401, [404, 'ORDER_NOT_FOUND', 'This order does not exist.']],
     }),
   },
@@ -1673,9 +1683,9 @@ const paths: Record<string, Record<string, Json>> = {
   '/rider/today': {
     get: operation({
       tag: 'Rider app', summary: 'My open deliveries and pickups, and the cash I hold', security: 'rider',
-      description: 'Only the signed-in rider\'s own work. Each delivery says how much cash to collect (`amountDuePaise`, 0 when prepaid); each pickup how much cash to hand back at the door (`refundAtDoorPaise`). Every task carries its `attemptKey`: send it back with an action on that task. `cashRisk` is yes or no only (the shop flagged the customer); show "collect the cash before handing over the goods" only when money is due.',
+      description: 'Only the signed-in rider\'s own work. Each delivery says how much cash to collect (`amountDuePaise`, 0 when prepaid); each pickup how much cash to hand back at the door (`refundAtDoorPaise`). Every task carries its `attemptKey`: send it back with an action on that task. Deliveries (and the `order` of each pickup) carry the customer\'s `deliveryInstructions` and map pin (`latitude`, `longitude`, both null without one; customer-given), for a Navigate button. `cashRisk` is yes or no only (the shop flagged the customer); show "collect the cash before handing over the goods" only when money is due.',
       data: { type: 'object', additionalProperties: true },
-      example: { cashInHandPaise: 23000, deliveries: [{ id: ORDER_ID, orderNumber: ORDER_NUMBER, orderStatus: 'OUT_FOR_DELIVERY', customerName: 'Asha Verma', customerPhone: '9876543210', ...exampleDeliveryAddress, totalPaise: 23000, amountDuePaise: 23000, cashRisk: false, attemptKey: ATTEMPT_KEY, items: [{ productName: 'Classmate Notebook A4 (180 pages)', packLabel: null, quantity: 2 }] }], pickups: [] },
+      example: { cashInHandPaise: 23000, deliveries: [{ id: ORDER_ID, orderNumber: ORDER_NUMBER, orderStatus: 'OUT_FOR_DELIVERY', customerName: 'Asha Verma', customerPhone: '9876543210', ...exampleDeliveryAddress, totalPaise: 23000, amountDuePaise: 23000, deliveryInstructions: 'Ring twice, blue gate', latitude: 18.516726, longitude: 73.856255, cashRisk: false, attemptKey: ATTEMPT_KEY, items: [{ productName: 'Classmate Notebook A4 (180 pages)', packLabel: null, quantity: 2 }] }], pickups: [] },
       errors: [401, 403],
     }),
   },

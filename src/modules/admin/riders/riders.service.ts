@@ -179,6 +179,8 @@ export async function riderToday(riderId: string) {
       select: {
         id: true, orderNumber: true, orderStatus: true, customerName: true, customerPhone: true,
         addressLine1: true, addressLine2: true, landmark: true, area: true, city: true, pincode: true,
+        // The delivery note and the customer's map pin (customer-given), for the rider's Navigate button.
+        deliveryInstructions: true, latitude: true, longitude: true,
         grandTotalPaise: true, amountPaidPaise: true, paymentStatus: true, riderAssignedAt: true,
         customer: { select: { flag: true } },
         items: { select: { productName: true, packLabel: true, quantity: true }, orderBy: { productName: 'asc' } },
@@ -191,7 +193,7 @@ export async function riderToday(riderId: string) {
         id: true, orderId: true, kind: true, goodsStage: true, pickupScheduledFor: true, pickupSlot: true, refundTiming: true,
         approvedAmountPaise: true, refundPaidAt: true,
         items: { select: { quantity: true, orderItem: { select: { productName: true, packLabel: true } } } },
-        order: { select: { orderNumber: true, customerName: true, customerPhone: true, addressLine1: true, addressLine2: true, landmark: true, area: true, city: true, pincode: true } },
+        order: { select: { orderNumber: true, customerName: true, customerPhone: true, addressLine1: true, addressLine2: true, landmark: true, area: true, city: true, pincode: true, deliveryInstructions: true, latitude: true, longitude: true } },
       },
     }),
   ]);
@@ -200,13 +202,15 @@ export async function riderToday(riderId: string) {
   return {
     // The cash the rider holds right now, from every day so far.
     cashInHandPaise: await cashInHand(prisma, riderId),
-    deliveries: orders.map(({ grandTotalPaise, amountPaidPaise, customer, ...order }) => ({
+    deliveries: orders.map(({ grandTotalPaise, amountPaidPaise, customer, latitude, longitude, ...order }) => ({
       ...order, totalPaise: grandTotalPaise, amountDuePaise: grandTotalPaise - amountPaidPaise,
+      latitude: latitude === null ? null : Number(latitude), longitude: longitude === null ? null : Number(longitude),
       cashRisk: CASH_RISK_FLAGS.has(customer.flag),
       attemptKey: deliveryKeys.get(order.id)!,
     })),
-    pickups: pickups.map(({ approvedAmountPaise, refundPaidAt, refundTiming, items, orderId: _orderId, ...row }) => ({
+    pickups: pickups.map(({ approvedAmountPaise, refundPaidAt, refundTiming, items, orderId: _orderId, order, ...row }) => ({
       ...row,
+      order: { ...order, latitude: order.latitude === null ? null : Number(order.latitude), longitude: order.longitude === null ? null : Number(order.longitude) },
       reference: `RT-${row.id.slice(-6).toUpperCase()}`,
       items: items.map((item) => ({ productName: item.orderItem.productName, packLabel: item.orderItem.packLabel, quantity: item.quantity })),
       // Cash to hand back at the door, when the refund is paid there and is still owed.

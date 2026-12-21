@@ -271,6 +271,9 @@ model Order {
   longitude     Decimal? @db.Decimal(9, 6)
   // PENDING: the area has a delivery radius and the address had no pin, so staff must confirm the address by phone
   // (audited) before the order can be confirmed, assigned, packed or paid for.
+  // True when the pincode the phone read from the map pin differs from the typed one: staff see a warning. The pin is
+  // customer-given, so this is a hint to double-check, never proof either way.
+  pinPincodeMismatch     Boolean @default(false)
   locationCheck          LocationCheck @default(NOT_NEEDED)
   locationCheckedAt      DateTime?
   locationCheckedById    String?

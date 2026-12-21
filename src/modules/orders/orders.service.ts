@@ -262,6 +262,8 @@ async function placeOrder(
       longitude: input.address.longitude ?? null,
       // PENDING: the area needs a pin and none was sent, so the shop confirms the address by phone first.
       locationCheck,
+      // The phone read another pincode from the pin than the customer typed: staff double-check the address.
+      pinPincodeMismatch: input.address.latitude !== undefined && input.address.pinPincode !== undefined && input.address.pinPincode !== input.address.pincode,
       deliveryAreaId: area.id,
       ...totals,
       paymentMethod: input.paymentMethod,

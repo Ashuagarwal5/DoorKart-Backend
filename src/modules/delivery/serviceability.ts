@@ -2,7 +2,7 @@ import type { DeliveryArea, LocationCheck } from '../../generated/prisma/client.
 import { conflict, notFound, unprocessable } from '../../lib/errors.js';
 import { distanceKm, type GeoPoint, validPoint } from '../../lib/geo.js';
 import type { TransactionClient } from '../../lib/prisma.js';
-import type { SettingsReader } from '../settings/settings.service.js';
+import { shopPoint, type SettingsReader } from '../settings/settings.service.js';
 
 /**
  * Whether DoorKart delivers to an address, decided here and nowhere else (orders, quotes, saved addresses and the
@@ -19,10 +19,7 @@ export type ServiceArea = Pick<DeliveryArea, 'id' | 'name' | 'deliveryChargePais
 
 /** The shop's own location (Settings, shop.latitude / shop.longitude), or null while not set. */
 export function shopLocation(settings: SettingsReader): GeoPoint | null {
-  const latitude = settings.text('shop.latitude').trim();
-  const longitude = settings.text('shop.longitude').trim();
-  if (latitude === '' || longitude === '') return null;
-  return validPoint(Number(latitude), Number(longitude));
+  return shopPoint(settings);
 }
 
 /** The active areas serving a pincode, in a stable order (normally one: saving an area refuses a second). */

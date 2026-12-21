@@ -474,6 +474,7 @@ describe('shop details', () => {
       hours: null,
       privacyPolicyUrl: null,
       termsUrl: null,
+      location: null,
     });
 
     const saved = await admin.patch(SETTINGS).send({

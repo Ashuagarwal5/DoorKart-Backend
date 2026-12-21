@@ -178,6 +178,8 @@ function toDetail(order: DetailedOrder) {
     // Where return windows count from: the first delivery, kept through a status-only correction.
     returnWindowStartsAt: order.returnWindowStartsAt,
     // PENDING: the address must be confirmed by phone before the order can go ahead.
+    // The pincode the phone read from the customer's pin differs from the typed one: double-check the address.
+    pinPincodeMismatch: order.pinPincodeMismatch,
     locationCheck: {
       status: order.locationCheck,
       checkedAt: order.locationCheckedAt,
