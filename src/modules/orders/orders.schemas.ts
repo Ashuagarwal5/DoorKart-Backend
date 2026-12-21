@@ -49,6 +49,14 @@ const pincodeSchema = z
   .trim()
   .regex(/^[1-9]\d{5}$/, 'Pincode must be 6 digits');
 
+/** A map pin: both coordinates or neither. Customer-given information, never proof of the address. */
+const pinFields = {
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
+};
+const bothOrNeither = (value: { latitude?: number; longitude?: number }) => (value.latitude === undefined) === (value.longitude === undefined);
+const pinMessage = { message: 'Send both latitude and longitude, or neither', path: ['latitude'] };
+
 export const createOrderBodySchema = z.strictObject({
   clientRequestId: z
     .string()
@@ -66,8 +74,16 @@ export const createOrderBodySchema = z.strictObject({
     landmark: optionalText(200),
     city: z.string().trim().min(1).max(100),
     pincode: pincodeSchema,
-  }),
-  deliveryAreaId: z.string().trim().min(1).max(100),
+    state: optionalText(100),
+    /** Shown to the rider and the shop, never printed on invoices. */
+    deliveryInstructions: optionalText(200),
+    ...pinFields,
+  }).refine(bothOrNeither, pinMessage),
+  /**
+   * Sent by app versions that still pick an area: it must then serve the pincode. Newer apps leave it out and the
+   * server finds the area from the address.
+   */
+  deliveryAreaId: z.string().trim().min(1).max(100).optional(),
   items: orderItemsSchema,
   paymentMethod: z.enum(['COD']),
   /**
@@ -84,11 +100,20 @@ export type CreateOrderInput = z.infer<typeof createOrderBodySchema>;
  * A price check before placing an order: the same items and delivery area, nothing written. The pincode is
  * optional so the checkout can price the cart before the address is complete; when sent, it is checked like an order.
  */
-export const quoteBodySchema = z.strictObject({
-  deliveryAreaId: z.string().trim().min(1).max(100),
-  pincode: pincodeSchema.optional(),
-  items: orderItemsSchema,
-});
+export const quoteBodySchema = z
+  .strictObject({
+    deliveryAreaId: z.string().trim().min(1).max(100).optional(),
+    pincode: pincodeSchema.optional(),
+    ...pinFields,
+    items: orderItemsSchema,
+  })
+  .refine((body) => body.deliveryAreaId !== undefined || body.pincode !== undefined, { message: 'Send the pincode (or a delivery area)', path: ['pincode'] })
+  .refine(bothOrNeither, pinMessage);
+
+/** "Do you deliver here?": a pincode, and the map pin when there is one. */
+export const deliveryCheckBodySchema = z
+  .strictObject({ pincode: pincodeSchema, ...pinFields })
+  .refine(bothOrNeither, pinMessage);
 
 export type QuoteInput = z.infer<typeof quoteBodySchema>;
 

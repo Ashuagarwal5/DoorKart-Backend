@@ -50,6 +50,11 @@ export const changeOrderStatusBodySchema = z
     path: ['note'],
   });
 
+/** How the address was confirmed ("Called the customer; pin is at the blue gate"). */
+export const locationCheckBodySchema = z.strictObject({
+  note: z.string().trim().min(5, 'Say how the address was confirmed (at least 5 characters).').max(300),
+});
+
 /** A correction with its required reason (undoing a cash collection). */
 export const correctionReasonBodySchema = z.strictObject({
   /** Required: the reason is the only record of why the order was changed. */

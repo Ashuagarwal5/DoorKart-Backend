@@ -8,6 +8,7 @@ import {
   listOrdersQuerySchema,
   recordPaymentBodySchema,
   correctionReasonBodySchema,
+  locationCheckBodySchema,
   reopenDeliveryBodySchema,
 } from './admin-orders.schemas.js';
 import {
@@ -23,6 +24,7 @@ import { paymentParams, receivePaymentBody, refundAdvanceBody, reversePaymentBod
 import { receivePayment, refundAdvance, reversePayment } from '../payments/payments.service.js';
 import { assignBody, bulkAssignBody } from '../riders/riders.schemas.js';
 import { assignOrders } from '../riders/riders.service.js';
+import { recordLocationChecked } from '../../delivery/location-check.js';
 
 export const adminOrdersRouter = Router();
 
@@ -90,6 +92,18 @@ adminOrdersRouter.post('/:id/undo-collection', requireRole('SUPER_ADMIN'), async
   const { id } = idParamsSchema.parse(req.params);
   const body = correctionReasonBodySchema.parse(req.body);
   sendSuccess(res, await undoCashCollection(id, body.reason, getAdmin(res)));
+});
+
+/**
+ * Records that the order's address was confirmed by phone (an order in a radius area that came without a map pin).
+ * Super admins, and staff with "Can check locations"; written to the audit log.
+ */
+adminOrdersRouter.post('/:id/location-check', async (req, res) => {
+  const { id } = idParamsSchema.parse(req.params);
+  const body = locationCheckBodySchema.parse(req.body);
+  const admin = getAdmin(res);
+  await recordLocationChecked(id, body, admin, req);
+  sendSuccess(res, await getOrderDetail(id));
 });
 
 /** Fixes an order marked delivered by mistake. Super admin only; a reason is required. */

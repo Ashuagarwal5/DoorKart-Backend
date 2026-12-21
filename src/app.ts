@@ -19,6 +19,7 @@ import { catalogRouter } from './modules/catalog/catalog.routes.js';
 import { docsRouter } from './docs/docs.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
+import { deliveryRouter } from './modules/delivery/delivery.routes.js';
 import { publicReviewsRouter } from './modules/reviews/reviews.routes.js';
 import { TRACKING_TOKEN_HEADER } from './modules/orders/orders.schemas.js';
 import { APP_VERSION_HEADER, requireSupportedAppVersion } from './modules/app-version/app-version.js';
@@ -99,12 +100,13 @@ export function createApp(options: AppOptions = {}): Express {
 
   // Customer routes only (never admin or rider): an outdated customer app is asked to update (426).
   app.use(
-    ['/categories', '/brands', '/products', '/shop', '/delivery-areas', '/checkout', '/orders', '/auth', '/account'].map((path) => `${API_PREFIX}${path}`),
+    ['/categories', '/brands', '/products', '/shop', '/delivery-areas', '/delivery', '/checkout', '/orders', '/auth', '/account'].map((path) => `${API_PREFIX}${path}`),
     requireSupportedAppVersion
   );
   app.use(API_PREFIX, catalogRouter);
   app.use(API_PREFIX, publicReviewsRouter);
   app.use(API_PREFIX, ordersRouter);
+  app.use(API_PREFIX, deliveryRouter);
   app.use(`${API_PREFIX}/auth`, authRouter);
   // Return requests first: only their own paths match, everything else under /account goes on to accountRouter.
   const returnRequestLimit =

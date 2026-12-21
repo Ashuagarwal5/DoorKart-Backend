@@ -91,6 +91,12 @@ function validate(definition: SettingDefinition, raw: string): string {
   if (definition.type === 'email' && !EMAIL_PATTERN.test(value)) {
     fail('Enter a valid email address.');
   }
+  if (definition.key === 'shop.latitude' && !(/^-?\d{1,2}(\.\d{1,8})?$/.test(value) && Math.abs(Number(value)) <= 90)) {
+    fail('Enter a latitude from -90 to 90, like 26.912434.');
+  }
+  if (definition.key === 'shop.longitude' && !(/^-?\d{1,3}(\.\d{1,8})?$/.test(value) && Math.abs(Number(value)) <= 180)) {
+    fail('Enter a longitude from -180 to 180, like 75.787271.');
+  }
   if (definition.key === 'app.customerMinVersion' && parseAppVersion(value) === null) {
     fail('Enter a version like 1.2.0 (numbers and dots), or leave it empty for no minimum.');
   }

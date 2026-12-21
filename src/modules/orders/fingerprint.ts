@@ -24,6 +24,20 @@ function byProductId(a: [string, number], b: [string, number]): number {
 export function createRequestFingerprint(input: CreateOrderInput): string {
   const { customer, address } = input;
 
+  // Requests using the Phase C address (no area picked, a state, instructions or a pin) hash all of it. Requests in
+  // the older shape keep exactly their old fingerprint, so retries of orders placed before still match.
+  const usesNewAddress = input.deliveryAreaId === undefined || address.state != null || address.deliveryInstructions != null || address.latitude !== undefined;
+  if (usesNewAddress) {
+    return createHash('sha256').update(JSON.stringify([
+      'v3-address',
+      [customer.fullName, customer.mobile],
+      [address.addressLine1, address.addressLine2, address.landmark, address.city, address.pincode, address.state ?? null, address.deliveryInstructions ?? null, address.latitude ?? null, address.longitude ?? null],
+      input.deliveryAreaId ?? null,
+      input.items.map((item) => [item.productId, item.variantId ?? null, item.quantity]).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y))),
+      input.paymentMethod,
+    ])).digest('hex');
+  }
+
   // Arrays in a fixed order, not objects: no key-order ambiguity, and JSON escaping keeps
   // the fields from running into each other.
   const canonical = JSON.stringify([

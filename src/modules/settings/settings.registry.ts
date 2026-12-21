@@ -77,6 +77,22 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
   { key: 'reviews.editWindowDays', group: 'reviews', label: 'Customer editing/deletion window (days)', type: 'number', defaultValue: '30', min: 0, max: 3650, description: '0 means no time limit. Deleted reviews cannot be resubmitted for the same account/product.' },
   { key: 'reviews.maxContentLength', group: 'reviews', label: 'Maximum review content length', type: 'number', defaultValue: '2000', min: 50, max: 10000 },
   {
+    key: 'shop.latitude',
+    group: 'shop',
+    label: 'Shop location: latitude',
+    description: 'Only needed for delivery areas with a maximum delivery radius. Open the shop in Google Maps, press and hold on it, and copy the first number, for example 26.912434.',
+    placeholder: '26.912434',
+    type: 'text',
+  },
+  {
+    key: 'shop.longitude',
+    group: 'shop',
+    label: 'Shop location: longitude',
+    description: 'The second number from Google Maps, for example 75.787271.',
+    placeholder: '75.787271',
+    type: 'text',
+  },
+  {
     key: 'shop.phone',
     group: 'shop',
     label: 'Phone number',

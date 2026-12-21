@@ -4,6 +4,7 @@ import type { PaymentEntryKind, PaymentEntryMethod } from '../../../generated/pr
 import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { prisma, type TransactionClient } from '../../../lib/prisma.js';
 import { emitPaymentCollected, emitPaymentCollectionUndone } from '../../notifications/emitters.js';
+import { assertLocationChecked } from '../../delivery/location-check.js';
 import type { AdminContext } from '../auth/session.js';
 import { recordCodCollectedInTx, recordReversalInTx } from '../riders/rider-cash.service.js';
 import { activeRider } from '../riders/riders.service.js';
@@ -103,6 +104,8 @@ export async function receivePaymentInTx(tx: TransactionClient, orderId: string,
   const hash = fingerprint({ orderId, kind: 'RECEIVED', ...input });
   const order = await lockOrder(tx, orderId);
   if (await alreadyApplied(tx, input.requestId, hash, orderId)) return;
+  // No money is taken for an order whose address still waits for its phone check.
+  await assertLocationChecked(tx, [orderId]);
   if ((CLOSED_STATUSES as readonly string[]).includes(order.orderStatus)) {
     throw unprocessable('PAYMENT_NOT_ALLOWED', 'This order was cancelled or failed, so no payment can be taken for it.');
   }

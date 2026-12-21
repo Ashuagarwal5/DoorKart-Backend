@@ -4,6 +4,8 @@ import { AppError, conflict, notFound, unauthenticated, unprocessable } from '..
 import { cancelledBy } from '../../lib/order-cancel.js';
 import { calculateDeliveryBreakdown, calculateOrderTotals } from '../../lib/pricing.js';
 import { openBoxEnabled, readSettings, returnPolicy } from '../settings/settings.service.js';
+import type { GeoPoint } from '../../lib/geo.js';
+import { pinOf, resolveDeliveryArea, shopLocation } from '../delivery/serviceability.js';
 import { pageArgs, pageResult, type PageParams } from '../../lib/pagination.js';
 import { prisma, type TransactionClient } from '../../lib/prisma.js';
 import { emitOrderStatusEvent } from '../notifications/emitters.js';
@@ -41,8 +43,12 @@ function toPublicOrder(order: OrderWithRelations) {
       area: order.area,
       city: order.city,
       pincode: order.pincode,
+      state: order.state,
+      deliveryInstructions: order.deliveryInstructions,
     },
     deliveryAreaId: order.deliveryAreaId,
+    // PENDING: the shop calls to confirm the address before the order can go ahead.
+    locationCheck: order.locationCheck,
     items: order.items.map((item) => ({
       id: item.id,
       variantId: item.variantId,
@@ -167,10 +173,10 @@ async function deliveryAreaFor(tx: TransactionClient, deliveryAreaId: string, pi
   return area;
 }
 
-/** What new order lines copy from the shop's settings: the default return window and the open-box switch. */
-async function currentOfferTerms(): Promise<OfferTerms> {
+/** What new orders use from the shop's settings: the default return window, the open-box switch and the shop's location. */
+async function currentOrderContext(): Promise<{ terms: OfferTerms; shop: GeoPoint | null }> {
   const settings = await readSettings();
-  return { defaultReturnDays: returnPolicy(settings).windowDays, openBoxEnabled: openBoxEnabled(settings) };
+  return { terms: { defaultReturnDays: returnPolicy(settings).windowDays, openBoxEnabled: openBoxEnabled(settings) }, shop: shopLocation(settings) };
 }
 
 async function placeOrder(
@@ -180,7 +186,7 @@ async function placeOrder(
   now: Date,
   accountId: string,
   trackingToken: string,
-  terms: OfferTerms
+  context: { terms: OfferTerms; shop: GeoPoint | null }
 ): Promise<OrderWithRelations> {
   // Serializes this account's orders, so parallel requests cannot all pass the count.
   await tx.$queryRaw`SELECT "id" FROM "Account" WHERE "id" = ${accountId} FOR UPDATE`;
@@ -191,8 +197,9 @@ async function placeOrder(
     );
   }
 
-  const area = await deliveryAreaFor(tx, input.deliveryAreaId, input.address.pincode);
-  const offers = await resolveOrderOffers(tx, input.items, terms);
+  // The server finds the area from the address (and checks one picked by an older app), before reserving stock.
+  const { area, locationCheck } = await resolveDeliveryArea(tx, { pincode: input.address.pincode, pin: pinOf(input.address), deliveryAreaId: input.deliveryAreaId }, context.shop);
+  const offers = await resolveOrderOffers(tx, input.items, context.terms);
   const stockLines = physicalLines(offers);
   for (const item of stockLines) {
     if (!(await tryReserveStock(tx, item.productId, item.quantity))) throw await reservationFailure(tx, item.productId, item.quantity);
@@ -249,6 +256,12 @@ async function placeOrder(
       area: area.name,
       city: input.address.city,
       pincode: input.address.pincode,
+      state: input.address.state ?? null,
+      deliveryInstructions: input.address.deliveryInstructions ?? null,
+      latitude: input.address.latitude ?? null,
+      longitude: input.address.longitude ?? null,
+      // PENDING: the area needs a pin and none was sent, so the shop confirms the address by phone first.
+      locationCheck,
       deliveryAreaId: area.id,
       ...totals,
       paymentMethod: input.paymentMethod,
@@ -329,8 +342,8 @@ export async function createOrder(
 
   try {
     const trackingToken = generateTrackingToken();
-    const terms = await currentOfferTerms();
-    const order = await prisma.$transaction((tx) => placeOrder(tx, input, fingerprint, new Date(), accountId, trackingToken, terms));
+    const context = await currentOrderContext();
+    const order = await prisma.$transaction((tx) => placeOrder(tx, input, fingerprint, new Date(), accountId, trackingToken, context));
     return { order: toPlacedOrder(order, trackingToken), created: true };
   } catch (error) {
     // Two copies of the same request can run at once. The loser fails, either on the
@@ -351,9 +364,14 @@ export async function createOrder(
  * checkout can say how much more to add.
  */
 export async function quoteOrder(input: QuoteInput) {
-  const terms = { ...(await currentOfferTerms()), lock: false };
+  const context = await currentOrderContext();
+  const terms = { ...context.terms, lock: false };
   return prisma.$transaction(async (tx) => {
-    const area = await deliveryAreaFor(tx, input.deliveryAreaId, input.pincode);
+    // With a pincode the area is found as for an order; an older app may price by its picked area alone.
+    const served = input.pincode !== undefined
+      ? await resolveDeliveryArea(tx, { pincode: input.pincode, pin: pinOf(input), deliveryAreaId: input.deliveryAreaId }, context.shop)
+      : { area: await deliveryAreaFor(tx, input.deliveryAreaId as string, undefined), locationCheck: 'NOT_NEEDED' as const };
+    const area = served.area;
     const offers = await resolveOrderOffers(tx, input.items, terms);
     for (const line of physicalLines(offers)) {
       const stock = await tx.product.findUnique({ where: { id: line.productId }, select: { isActive: true, allowBackorder: true, stockQuantity: true, reservedQuantity: true } });
@@ -385,6 +403,9 @@ export async function quoteOrder(input: QuoteInput) {
       },
       minimumOrderPaise: area.minimumOrderPaise,
       minimumOrderShortfallPaise: shortfall,
+      deliveryArea: { id: area.id, name: area.name },
+      // True when the area needs a map pin and none was sent: the order would wait for a phone check.
+      locationCheckNeeded: served.locationCheck === 'PENDING',
     };
   });
 }

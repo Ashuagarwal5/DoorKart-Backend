@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
+import { assertLocationChecked } from '../../delivery/location-check.js';
+
 import type { OrderStatus, Prisma } from '../../../generated/prisma/client.js';
 import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { phoneSearchDigits } from '../../../lib/mobile.js';
@@ -49,6 +51,8 @@ const listSelect = {
   orderStatus: true,
   createdAt: true,
   deliveredAt: true,
+  // PENDING: waiting for its address to be confirmed by phone.
+  locationCheck: true,
   rider: { select: { id: true, name: true, isActive: true } },
   items: { select: { quantity: true } },
   statusHistory: { select: { status: true, createdAt: true, adminUserId: true, isAutomatic: true }, orderBy: { createdAt: 'asc' } },
@@ -109,6 +113,11 @@ function toDetail(order: DetailedOrder) {
       area: order.area,
       city: order.city,
       pincode: order.pincode,
+      state: order.state,
+      deliveryInstructions: order.deliveryInstructions,
+      // The customer's map pin, when given: customer-given, not proof of the address.
+      latitude: order.latitude === null ? null : Number(order.latitude),
+      longitude: order.longitude === null ? null : Number(order.longitude),
     },
     deliveryAreaId: order.deliveryAreaId,
     items: order.items.map((item) => ({
@@ -168,6 +177,12 @@ function toDetail(order: DetailedOrder) {
     deliveredAt: order.deliveredAt,
     // Where return windows count from: the first delivery, kept through a status-only correction.
     returnWindowStartsAt: order.returnWindowStartsAt,
+    // PENDING: the address must be confirmed by phone before the order can go ahead.
+    locationCheck: {
+      status: order.locationCheck,
+      checkedAt: order.locationCheckedAt,
+      checkedByName: order.locationCheckedByName,
+    },
     paymentCollectedAt: order.paymentCollectedAt,
   };
 }
@@ -421,6 +436,8 @@ export async function changeOrderStatusInTx(
   request?: StatusRequestKey
 ): Promise<void> {
   const now = new Date();
+  // An address waiting for its phone check can only be cancelled until the check is recorded.
+  if (to !== 'CANCELLED') await assertLocationChecked(tx, [id]);
   if (to === 'DELIVERY_FAILED') {
     await refuseFailureAfterDoorPayment(tx, id);
   }

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import type { OrderStatus } from '../../../generated/prisma/client.js';
 import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { prisma, type TransactionClient } from '../../../lib/prisma.js';
+import { assertLocationChecked } from '../../delivery/location-check.js';
 import type { AdminContext } from '../auth/session.js';
 import { deliveryAttemptKeys, pickupAttemptKeys } from './rider-attempts.js';
 import { cashInHand } from './rider-cash.service.js';
@@ -78,6 +79,8 @@ export async function assignOrders(orderIds: string[], input: AssignInput, admin
     for (const id of ids) await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${id} FOR UPDATE`;
     const orders = await tx.order.findMany({ where: { id: { in: ids } }, select: { id: true, orderNumber: true, orderStatus: true, riderId: true } });
     if (orders.length !== ids.length) throw notFound('ORDER_NOT_FOUND', 'One of these orders does not exist.');
+    // An order waiting for its address check cannot be given to a rider (taking a rider off is always allowed).
+    if (rider) await assertLocationChecked(tx, ids);
     let changed = 0;
     for (const order of orders.sort((a, b) => a.id.localeCompare(b.id))) {
       if (order.riderId === (rider?.id ?? null)) continue;

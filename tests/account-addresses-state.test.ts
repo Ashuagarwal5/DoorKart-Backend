@@ -8,7 +8,7 @@ import { ApiError } from '../../App/BuyNest/src/services/api/api-error.js';
 
 const address = (id: string, isDefault = false): SavedAddress => ({
   id, isDefault, label: 'Home', fullName: 'Buyer', phone: '9876543210', addressLine1: '12 Test Street',
-  addressLine2: '', landmark: '', city: 'Testpur', pincode: '226001', deliveryAreaId: 'test-area',
+  addressLine2: '', landmark: '', city: 'Testpur', pincode: '226001', state: '', deliveryInstructions: '', deliveryAreaId: 'test-area',
 });
 
 const started = () => accountAddressesReducer(emptyAccountAddresses, { type: 'start', sessionKey: 'test-session-a', requestId: 1 });

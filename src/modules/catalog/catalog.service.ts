@@ -223,7 +223,7 @@ export async function getProduct(identifier: string) {
 }
 
 export async function listDeliveryAreas() {
-  return prisma.deliveryArea.findMany({
+  const areas = await prisma.deliveryArea.findMany({
     where: { isActive: true },
     orderBy: { name: 'asc' },
     select: {
@@ -233,6 +233,13 @@ export async function listDeliveryAreas() {
       deliveryChargePaise: true,
       minimumOrderPaise: true,
       freeDeliveryThresholdPaise: true,
+      maxDeliveryRadiusKm: true,
+      pincodes: { select: { pincode: true }, orderBy: { createdAt: 'asc' } },
     },
+  });
+  return areas.map(({ pincodes, pincode, ...area }) => {
+    // The list, or (an area saved before lists existed) its single pincode. `pincode` stays the first, for older apps.
+    const list = pincodes.length > 0 ? pincodes.map((row) => row.pincode) : pincode ? [pincode] : [];
+    return { ...area, pincode: list[0] ?? null, pincodes: list };
   });
 }

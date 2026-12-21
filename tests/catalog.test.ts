@@ -221,6 +221,9 @@ describe('GET /api/v1/delivery-areas', () => {
         id: fixtures.areas.withMinimum.id,
         name: 'Model Town',
         pincode: fixtures.areas.withMinimum.pincode,
+        // Phase C: the pincodes served (an area saved before lists existed shows its single pincode) and the radius.
+        pincodes: [fixtures.areas.withMinimum.pincode],
+        maxDeliveryRadiusKm: null,
         deliveryChargePaise: 4000,
         minimumOrderPaise: 20000,
         freeDeliveryThresholdPaise: null,
@@ -229,6 +232,8 @@ describe('GET /api/v1/delivery-areas', () => {
         id: fixtures.areas.standard.id,
         name: 'Station Road',
         pincode: fixtures.areas.standard.pincode,
+        pincodes: [fixtures.areas.standard.pincode],
+        maxDeliveryRadiusKm: null,
         deliveryChargePaise: 3000,
         minimumOrderPaise: null,
         freeDeliveryThresholdPaise: 50000,

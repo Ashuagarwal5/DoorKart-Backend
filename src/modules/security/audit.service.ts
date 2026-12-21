@@ -30,6 +30,8 @@ export const SECURITY_AUDIT_ACTIONS = [
   'STAFF_LOGIN_UNLOCKED',
   'SETTINGS_CHANGED',
   'NOTIFICATION_PROVIDER_CHANGED',
+  'STAFF_PERMISSION_CHANGED',
+  'LOCATION_CHECKED',
 ] as const satisfies readonly SecurityAuditAction[];
 
 const FORBIDDEN_DETAIL = /pass|otp|code|token|secret|hash|key|cookie|session/i;

@@ -34,6 +34,7 @@ import {
   listOrdersQuerySchema,
   recordPaymentBodySchema,
   correctionReasonBodySchema,
+  locationCheckBodySchema,
   reopenDeliveryBodySchema,
 } from '../modules/admin/orders/admin-orders.schemas.js';
 import {
@@ -42,7 +43,7 @@ import {
   listProductsQuerySchema as adminListProductsQuerySchema,
   updateProductBodySchema,
 } from '../modules/admin/products/admin-products.schemas.js';
-import { createOrderBodySchema, quoteBodySchema, TRACKING_TOKEN_HEADER } from '../modules/orders/orders.schemas.js';
+import { createOrderBodySchema, deliveryCheckBodySchema, quoteBodySchema, TRACKING_TOKEN_HEADER } from '../modules/orders/orders.schemas.js';
 import { receivePaymentBody, refundAdvanceBody, reversePaymentBody } from '../modules/admin/payments/payments.schemas.js';
 import { createReturnBody, pickupsQuery, reconciliationQuery, returnActionBody, returnListQuery } from '../modules/admin/returns/returns.schemas.js';
 import { createCustomerReturnBody, quoteCustomerReturnBody, withdrawCustomerReturnBody } from '../modules/returns/customer-returns.schemas.js';
@@ -334,6 +335,8 @@ const exampleDeliveryArea = {
   id: AREA_ID,
   name: 'Gandhi Nagar',
   pincode: '411001',
+  pincodes: ['411001', '411002'],
+  maxDeliveryRadiusKm: null,
   deliveryChargePaise: 2000,
   minimumOrderPaise: 10000,
   freeDeliveryThresholdPaise: 50000,
@@ -461,7 +464,9 @@ const schemas: Record<string, Json> = {
   DeliveryArea: {
     type: 'object',
     properties: {
-      id: str(), name: str(), pincode: nullableStr({ description: '6-digit pincode this area serves.' }),
+      id: str(), name: str(), pincode: nullableStr({ description: 'The first of pincodes, kept for older apps.' }),
+      pincodes: { type: 'array', items: str(), description: 'Every 6-digit pincode this area serves. One pincode belongs to at most one active area.' },
+      maxDeliveryRadiusKm: { type: ['integer', 'null'], description: 'Optional straight-line limit from the shop in km; addresses then need a map pin, or the order waits for a phone check.' },
       deliveryChargePaise: money('Delivery charge'),
       minimumOrderPaise: { ...money('Minimum order value'), type: ['integer', 'null'], description: 'Minimum order value in paise; null = no minimum.' },
       freeDeliveryThresholdPaise: { ...money('Free-delivery threshold'), type: ['integer', 'null'], description: 'Order value in paise from which delivery is free; null = never free.' },
@@ -874,9 +879,27 @@ const paths: Record<string, Record<string, Json>> = {
   '/delivery-areas': {
     get: operation({
       tag: 'Catalog', summary: 'List active delivery areas', security: 'none',
-      description: 'Used at checkout to pick an area. The server recomputes the delivery charge from its own data when the order is placed.',
+      description: 'The areas DoorKart delivers to. Newer apps no longer pick one: the server finds the area from the address (POST /delivery/check, POST /orders). The server recomputes the delivery charge from its own data when the order is placed.',
       data: { type: 'array', items: ref('DeliveryArea') }, example: [exampleDeliveryArea],
       errors: [429],
+    }),
+  },
+
+  '/delivery/check': {
+    post: operation({
+      tag: 'Catalog', summary: 'Do you deliver here?', security: 'none',
+      description: [
+        'Finds the delivery area for a pincode (and the map pin, when there is one), with the same rules as placing an order. Never an error for an address DoorKart does not serve: it answers `serviceable: false` with `reason` NOT_SERVED or OUTSIDE_RADIUS. Rate-limited per address.',
+        '',
+        '`pinRequired: true` means the area delivers only within a distance of the shop and no pin was sent: an order would be taken but wait for the shop to confirm the address by phone.',
+      ].join('\n'),
+      body: jsonBody('POST /delivery/check', deliveryCheckBodySchema, {
+        pincode: { summary: 'Pincode only', value: { pincode: '411001' } },
+        pinned: { summary: 'With a map pin', value: { pincode: '411001', latitude: 18.516726, longitude: 73.856255 } },
+      }),
+      data: { type: 'object', additionalProperties: true },
+      example: { serviceable: true, reason: null, area: { id: AREA_ID, name: 'Gandhi Nagar', deliveryChargePaise: 2000, minimumOrderPaise: 10000, freeDeliveryThresholdPaise: 50000 }, pinRequired: false },
+      errors: [400, 429],
     }),
   },
 
@@ -1308,6 +1331,16 @@ const paths: Record<string, Record<string, Json>> = {
     }),
   },
 
+  '/admin/orders/{id}/location-check': {
+    post: operation({
+      tag: 'Admin: Orders', summary: 'Record that the address was confirmed by phone', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
+      description: 'For an order whose area has a delivery radius and that came without a map pin (`locationCheck.status` PENDING). Until this is recorded the order cannot be confirmed or moved on, assigned to a rider, or take a payment (409 LOCATION_NOT_CHECKED). Super admins, and staff with "Can check locations". Written to the audit log.',
+      body: jsonBody('POST /admin/orders/{id}/location-check', locationCheckBodySchema, {
+        valid: { summary: 'How it was confirmed', value: { note: 'Called the customer: house behind the temple, blue gate' } },
+      }),
+      data: ref('AdminOrder'), example: exampleAdminOrderDetail, errors: [400, 401, 403, 404, 409],
+    }),
+  },
   '/admin/orders/{id}/reopen-delivery': {
     post: operation({
       tag: 'Admin: Orders', summary: 'Undo a mistaken "delivered" (super admin)', security: 'admin', parameters: [idParam('Order', ORDER_ID)],
@@ -1471,7 +1504,8 @@ const paths: Record<string, Record<string, Json>> = {
       tag: 'Admin: Delivery Areas', summary: 'Create a delivery area', security: 'admin', status: 201, okDescription: 'Created',
       description: 'All amounts are integer paise. `null` for the minimum order or free-delivery threshold means "none".',
       body: jsonBody('POST /admin/delivery-areas', createDeliveryAreaBodySchema, {
-        valid: { summary: '₹20 charge, ₹100 minimum, free above ₹500', value: { name: 'Gandhi Nagar', pincode: '411001', deliveryChargePaise: 2000, minimumOrderPaise: 10000, freeDeliveryThresholdPaise: 50000 } },
+        valid: { summary: '₹20 charge, ₹100 minimum, free above ₹500', value: { name: 'Gandhi Nagar', pincodes: ['411001', '411002'], deliveryChargePaise: 2000, minimumOrderPaise: 10000, freeDeliveryThresholdPaise: 50000 } },
+        radius: { summary: 'Within 6 km of the shop (needs the shop location)', value: { name: 'Near the shop', pincodes: ['411001'], maxDeliveryRadiusKm: 6, deliveryChargePaise: 2000 } },
       }),
       data: ref('AdminDeliveryArea'), example: exampleAdminArea, errors: [400, 401, [409, 'DUPLICATE_NAME', 'There is already a delivery area called "Gandhi Nagar".']],
     }),
@@ -1482,8 +1516,9 @@ const paths: Record<string, Record<string, Json>> = {
       body: jsonBody('PATCH /admin/delivery-areas/{id}', updateDeliveryAreaBodySchema, {
         charge: { summary: 'Raise the delivery charge', value: { deliveryChargePaise: 3000 } },
         off: { summary: 'Stop delivering here', value: { isActive: false } },
+        pincodes: { summary: 'Serve more pincodes', value: { pincodes: ['411001', '411002', '411003'] } },
       }),
-      data: ref('AdminDeliveryArea'), example: exampleAdminArea, errors: [400, 401, 404, 409],
+      data: ref('AdminDeliveryArea'), example: exampleAdminArea, errors: [400, 401, 404, [409, 'DUPLICATE_PINCODE', '411002 is already served by "Model Town".']],
     }),
   },
 

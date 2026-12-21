@@ -201,7 +201,12 @@ model Customer {
 model DeliveryArea {
   id                         String   @id @default(cuid())
   name                       String   @unique
+  // Kept for one release so older apps (which pre-fill and match it) keep working: always the first of the area's
+  // pincodes. The server decides serviceability from the pincode list (DeliveryAreaPincode) only.
   pincode                    String?
+  // Optional straight-line limit from the shop (Settings, shop.latitude / shop.longitude), in km. Addresses in such an
+  // area need a map pin; without one the order waits for a phone check (Order.locationCheck).
+  maxDeliveryRadiusKm        Int?
   deliveryChargePaise        Int
   minimumOrderPaise          Int?
   freeDeliveryThresholdPaise Int?
@@ -211,6 +216,27 @@ model DeliveryArea {
 
   orders Order[]
   accountAddresses AccountAddress[]
+  pincodes DeliveryAreaPincode[]
+}
+
+// The pincodes an area serves. One pincode is served by at most one active area (checked when areas are saved).
+model DeliveryAreaPincode {
+  id        String   @id @default(cuid())
+  areaId    String
+  pincode   String
+  createdAt DateTime @default(now())
+
+  area DeliveryArea @relation(fields: [areaId], references: [id], onDelete: Cascade)
+
+  @@unique([areaId, pincode])
+  @@index([pincode])
+}
+
+// Whether an order's address still needs the shop to confirm it by phone before it can go ahead.
+enum LocationCheck {
+  NOT_NEEDED
+  PENDING
+  CHECKED
 }
 
 model Order {
@@ -238,6 +264,17 @@ model Order {
   landmark      String?
   city          String
   pincode       String
+  state         String?
+  deliveryInstructions String?
+  // The customer's map pin (Phase C2). Customer-given information: never proof that it lies in the pincode.
+  latitude      Decimal? @db.Decimal(9, 6)
+  longitude     Decimal? @db.Decimal(9, 6)
+  // PENDING: the area has a delivery radius and the address had no pin, so staff must confirm the address by phone
+  // (audited) before the order can be confirmed, assigned, packed or paid for.
+  locationCheck          LocationCheck @default(NOT_NEEDED)
+  locationCheckedAt      DateTime?
+  locationCheckedById    String?
+  locationCheckedByName  String?
 
   deliveryAreaId String
 
@@ -599,6 +636,8 @@ model AdminUser {
   passwordHash String
   role         AdminRole @default(ADMIN)
   isActive     Boolean   @default(true)
+  // May confirm an order's address by phone (Order.locationCheck). Super admins always may; set by a super admin.
+  canCheckLocations Boolean @default(false)
   lastLoginAt  DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
@@ -736,6 +775,11 @@ model AccountAddress {
   landmark       String?
   city           String
   pincode        String
+  state          String?
+  deliveryInstructions String?
+  latitude       Decimal? @db.Decimal(9, 6)
+  longitude      Decimal? @db.Decimal(9, 6)
+  // Worked out by the server from the pincode (and pin); null when DoorKart does not deliver there yet.
   deliveryAreaId String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
@@ -1092,6 +1136,8 @@ enum SecurityAuditAction {
   STAFF_LOGIN_UNLOCKED
   SETTINGS_CHANGED
   NOTIFICATION_PROVIDER_CHANGED
+  STAFF_PERMISSION_CHANGED
+  LOCATION_CHECKED
 }
 
 /**

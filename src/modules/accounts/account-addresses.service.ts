@@ -1,5 +1,7 @@
 import type { AccountAddress } from '../../generated/prisma/client.js';
-import { conflict, notFound, unauthenticated, unprocessable } from '../../lib/errors.js';
+import { AppError, conflict, notFound, unauthenticated } from '../../lib/errors.js';
+import { pinOf, resolveDeliveryArea, shopLocation } from '../delivery/serviceability.js';
+import { readSettings } from '../settings/settings.service.js';
 import { prisma, type TransactionClient } from '../../lib/prisma.js';
 import { type AccountAddressInput, MAX_ACCOUNT_ADDRESSES } from './account-addresses.schemas.js';
 
@@ -18,6 +20,11 @@ function toSavedAddress(address: AccountAddress) {
     landmark: address.landmark ?? '',
     city: address.city,
     pincode: address.pincode,
+    state: address.state ?? '',
+    deliveryInstructions: address.deliveryInstructions ?? '',
+    latitude: address.latitude === null ? null : Number(address.latitude),
+    longitude: address.longitude === null ? null : Number(address.longitude),
+    // The area the server found for this address when it was saved; null when DoorKart does not deliver there yet.
     deliveryAreaId: address.deliveryAreaId,
   };
 }
@@ -30,16 +37,22 @@ async function lockAccount(tx: TransactionClient, accountId: string) {
   if (!accounts[0]?.isActive) throw unauthenticated();
 }
 
-async function validateArea(tx: TransactionClient, input: AccountAddressInput) {
-  // An address can be saved before choosing a delivery area, including during signup.
-  // Orders still require a selected active area and recheck its current pincode rules.
-  if (input.deliveryAreaId === null) return;
-  const area = await tx.deliveryArea.findUnique({ where: { id: input.deliveryAreaId } });
-  if (!area) throw notFound('DELIVERY_AREA_NOT_FOUND', 'This delivery area does not exist.');
-  if (!area.isActive) throw conflict('DELIVERY_AREA_UNAVAILABLE', `We no longer deliver to ${area.name}.`);
-  if (area.pincode === null || area.pincode !== input.pincode) {
-    throw unprocessable('DELIVERY_PINCODE_UNSUPPORTED',
-      'Delivery is unavailable for this pincode in the selected area. Check your address or choose another delivery area.');
+/**
+ * The area for a saved address. An area picked by an older app must serve the pincode (the same errors as before).
+ * Otherwise the server finds it; an address DoorKart does not deliver to yet is still saved, with no area, so the
+ * customer keeps it. Orders check the address again when placed.
+ */
+async function areaFor(tx: TransactionClient, input: AccountAddressInput): Promise<string | null> {
+  const pin = pinOf(input);
+  const shop = shopLocation(await readSettings());
+  if (input.deliveryAreaId !== null) {
+    return (await resolveDeliveryArea(tx, { pincode: input.pincode, pin, deliveryAreaId: input.deliveryAreaId }, shop)).area.id;
+  }
+  try {
+    return (await resolveDeliveryArea(tx, { pincode: input.pincode, pin }, shop)).area.id;
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'ADDRESS_NOT_SERVICEABLE') return null;
+    throw error;
   }
 }
 
@@ -63,10 +76,10 @@ export async function createAccountAddressInTransaction(
   if (count >= MAX_ACCOUNT_ADDRESSES) {
     throw conflict('ADDRESS_BOOK_FULL', `You can save up to ${MAX_ACCOUNT_ADDRESSES} addresses. Delete one to add another.`);
   }
-  await validateArea(tx, input);
+  const deliveryAreaId = await areaFor(tx, input);
   const isDefault = input.isDefault || count === 0;
   if (isDefault) await tx.accountAddress.updateMany({ where: { accountId, isDefault: true }, data: { isDefault: false } });
-  return toSavedAddress(await tx.accountAddress.create({ data: { ...input, accountId, isDefault } }));
+  return toSavedAddress(await tx.accountAddress.create({ data: { ...input, deliveryAreaId, accountId, isDefault } }));
 }
 
 export const createAccountAddress = (accountId: string, input: AccountAddressInput) =>
@@ -76,11 +89,11 @@ export async function updateAccountAddress(accountId: string, id: string, input:
   return prisma.$transaction(async (tx) => {
     await lockAccount(tx, accountId);
     const existing = await ownedAddress(tx, accountId, id);
-    await validateArea(tx, input);
+    const deliveryAreaId = await areaFor(tx, input);
     // Changing the default requires selecting another address, so a nonempty book always has one.
     const isDefault = input.isDefault || existing.isDefault;
     if (isDefault) await tx.accountAddress.updateMany({ where: { accountId, isDefault: true }, data: { isDefault: false } });
-    return toSavedAddress(await tx.accountAddress.update({ where: { id: existing.id }, data: { ...input, isDefault } }));
+    return toSavedAddress(await tx.accountAddress.update({ where: { id: existing.id }, data: { ...input, deliveryAreaId, isDefault } }));
   });
 }
 
