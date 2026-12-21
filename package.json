@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:exit-code": "tsx scripts/check-test-exit-code.ts",
     "db:dev": "tsx scripts/dev-db.ts",
     "db:reset-dev": "tsx scripts/reset-dev-data.ts",
     "seed:demo": "tsx scripts/seed-demo-catalog.ts",

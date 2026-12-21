@@ -11,9 +11,36 @@ import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import EmbeddedPostgres from 'embedded-postgres';
-
 import { stopPostgres } from '../scripts/postgres-control.js';
+
+/**
+ * Why `embedded-postgres` is imported this way (test runs only).
+ *
+ * Importing it installs `async-exit-hook` (embedded-postgres 18.4.0-beta.17 with async-exit-hook 2.0.1), which adds
+ * listeners to process events. Its 'beforeExit' listener ends the process with an explicit `process.exit(0)`. Vitest
+ * reports failed tests by setting `process.exitCode = 1` and letting the process end, so that listener turned every
+ * failing run into exit code 0: `npm test`, and CI with it, passed with failing tests. Its 'exit' listener then calls
+ * the library's async shutdown without the callback it needs, which crashes a passing run once 'beforeExit' is gone.
+ *
+ * So, in this process only, right after the import, exactly those two listeners are removed: only listeners the
+ * import itself added, and only ones recognisable as async-exit-hook's. Anything else is left alone, with a warning.
+ * Its signal listeners (Ctrl+C and the like) stay, so an interrupted run still stops the test database, and the
+ * teardown below still stops PostgreSQL and deletes its folders. This relies on the library installing the hook when
+ * it is imported, as these versions do. `npm run test:exit-code` (also run in CI) sends a failing and a passing probe
+ * through this setup and fails if their exit codes are wrong, so an upgrade cannot bring the problem back unnoticed.
+ */
+const EXIT_EVENTS = ['beforeExit', 'exit'] as const;
+const processEvents = process as unknown as NodeJS.EventEmitter;
+const listenersBefore = new Map(EXIT_EVENTS.map((event) => [event, new Set(processEvents.listeners(event))]));
+const { default: EmbeddedPostgres } = await import('embedded-postgres');
+for (const event of EXIT_EVENTS) {
+  for (const listener of processEvents.listeners(event)) {
+    if (listenersBefore.get(event)?.has(listener)) continue;
+    // async-exit-hook's handler for every event it watches reads its per-event filters first.
+    if (String(listener).includes('eventFilters')) processEvents.removeListener(event, listener as (...args: unknown[]) => void);
+    else console.warn(`[test setup] embedded-postgres added an unexpected '${event}' listener; it was left in place.`);
+  }
+}
 
 const DATABASE = 'buynest_test';
 
