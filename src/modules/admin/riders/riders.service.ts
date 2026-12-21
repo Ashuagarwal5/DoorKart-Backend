@@ -4,6 +4,7 @@ import type { OrderStatus } from '../../../generated/prisma/client.js';
 import { conflict, notFound, unprocessable } from '../../../lib/errors.js';
 import { prisma, type TransactionClient } from '../../../lib/prisma.js';
 import type { AdminContext } from '../auth/session.js';
+import { deliveryAttemptKeys, pickupAttemptKeys } from './rider-attempts.js';
 import { cashInHand } from './rider-cash.service.js';
 
 /**
@@ -156,9 +157,16 @@ export async function assignmentHistory(where: { orderId: string } | { returnCas
   return rows;
 }
 
+/** Customers the shop flagged as a cash risk (RISKY_COD) or blocked: either way, the rider collects before handing over. */
+const CASH_RISK_FLAGS = new Set(['RISKY_COD', 'BLOCKED']);
+
 /**
  * A rider's open work: only their own deliveries and pickups, with only what is needed to do them (who, where,
  * what, how much to collect). Nothing about other customers, riders or the shop's figures.
+ *
+ * Each task carries its attempt key (rider-attempts.ts), which the rider app sends back with an action. A delivery
+ * carries `cashRisk`: yes or no only, never which flag the shop set or its note; the app shows the warning only
+ * when money is due.
  */
 export async function riderToday(riderId: string) {
   const [orders, pickups] = await Promise.all([
@@ -169,6 +177,7 @@ export async function riderToday(riderId: string) {
         id: true, orderNumber: true, orderStatus: true, customerName: true, customerPhone: true,
         addressLine1: true, addressLine2: true, landmark: true, area: true, city: true, pincode: true,
         grandTotalPaise: true, amountPaidPaise: true, paymentStatus: true, riderAssignedAt: true,
+        customer: { select: { flag: true } },
         items: { select: { productName: true, packLabel: true, quantity: true }, orderBy: { productName: 'asc' } },
       },
     }),
@@ -176,25 +185,30 @@ export async function riderToday(riderId: string) {
       where: { pickupRiderId: riderId, status: 'APPROVED', goodsStage: { in: [...OPEN_PICKUP_STAGES] } },
       orderBy: [{ pickupScheduledFor: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
       select: {
-        id: true, kind: true, goodsStage: true, pickupScheduledFor: true, pickupSlot: true, refundTiming: true,
+        id: true, orderId: true, kind: true, goodsStage: true, pickupScheduledFor: true, pickupSlot: true, refundTiming: true,
         approvedAmountPaise: true, refundPaidAt: true,
         items: { select: { quantity: true, orderItem: { select: { productName: true, packLabel: true } } } },
         order: { select: { orderNumber: true, customerName: true, customerPhone: true, addressLine1: true, addressLine2: true, landmark: true, area: true, city: true, pincode: true } },
       },
     }),
   ]);
+  const deliveryKeys = await deliveryAttemptKeys(prisma, orders.map((order) => ({ id: order.id, riderId })));
+  const pickupKeys = await pickupAttemptKeys(prisma, pickups.map((row) => ({ id: row.id, orderId: row.orderId, pickupRiderId: riderId })));
   return {
     // The cash the rider holds right now, from every day so far.
     cashInHandPaise: await cashInHand(prisma, riderId),
-    deliveries: orders.map(({ grandTotalPaise, amountPaidPaise, ...order }) => ({
+    deliveries: orders.map(({ grandTotalPaise, amountPaidPaise, customer, ...order }) => ({
       ...order, totalPaise: grandTotalPaise, amountDuePaise: grandTotalPaise - amountPaidPaise,
+      cashRisk: CASH_RISK_FLAGS.has(customer.flag),
+      attemptKey: deliveryKeys.get(order.id)!,
     })),
-    pickups: pickups.map(({ approvedAmountPaise, refundPaidAt, refundTiming, items, ...row }) => ({
+    pickups: pickups.map(({ approvedAmountPaise, refundPaidAt, refundTiming, items, orderId: _orderId, ...row }) => ({
       ...row,
       reference: `RT-${row.id.slice(-6).toUpperCase()}`,
       items: items.map((item) => ({ productName: item.orderItem.productName, packLabel: item.orderItem.packLabel, quantity: item.quantity })),
       // Cash to hand back at the door, when the refund is paid there and is still owed.
       refundAtDoorPaise: refundTiming === 'AT_PICKUP' && !refundPaidAt ? (approvedAmountPaise ?? 0) : 0,
+      attemptKey: pickupKeys.get(row.id)!,
     })),
   };
 }

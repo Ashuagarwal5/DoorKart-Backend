@@ -20,6 +20,7 @@ import {
   releaseReservations,
   reverseSale,
   statusesThatCanMoveTo,
+  type StatusRequestKey,
 } from '../../orders/order-lifecycle.js';
 import { cancelledBy, returnSummary } from '../../../lib/order-cancel.js';
 import type { ListOrdersQuery } from './admin-orders.schemas.js';
@@ -399,13 +400,17 @@ async function refuseFailureAfterDoorPayment(tx: TransactionClient, orderId: str
   }
 }
 
-/** The status change itself, inside a caller's transaction (a rider's "delivered and paid" is one unit). */
+/**
+ * The status change itself, inside a caller's transaction (a rider's "delivered and paid" is one unit).
+ * `request` is the retry key and fingerprint of a rider action, kept on the history row it writes.
+ */
 export async function changeOrderStatusInTx(
   tx: TransactionClient,
   id: string,
   to: OrderStatus,
   note: string | null,
-  admin: AdminContext
+  admin: AdminContext,
+  request?: StatusRequestKey
 ): Promise<void> {
   const now = new Date();
   if (to === 'DELIVERY_FAILED') {
@@ -437,7 +442,7 @@ export async function changeOrderStatusInTx(
     }
   }
 
-  const history = await addStatusHistory(tx, id, to, note, admin.id);
+  const history = await addStatusHistory(tx, id, to, note, admin.id, request);
   await emitOrderStatusEvent(tx, id, to, history.id);
 }
 

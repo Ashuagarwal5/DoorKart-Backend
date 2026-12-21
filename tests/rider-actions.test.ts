@@ -250,7 +250,11 @@ describe('the rider app sign-in', () => {
     const o = await ravisOrder();
     const token = (await login('ravi@example.test')).body.data.token as string;
     const auth = { Authorization: `Bearer ${token}` };
-    const done = await request(app).post(`${appApi}/orders/${o.id}/delivered`).set(auth).send({ requestId: randomUUID(), cashCollectedPaise: o.grandTotalPaise });
+    // The app's door needs the attempt key the task came with (My day's may leave it out).
+    const withoutKey = await request(app).post(`${appApi}/orders/${o.id}/delivered`).set(auth).send({ requestId: randomUUID(), cashCollectedPaise: o.grandTotalPaise });
+    expect(withoutKey.status).toBe(400);
+    const { attemptKey } = (await request(app).get(`${appApi}/today`).set(auth)).body.data.deliveries[0];
+    const done = await request(app).post(`${appApi}/orders/${o.id}/delivered`).set(auth).send({ requestId: randomUUID(), attemptKey, cashCollectedPaise: o.grandTotalPaise });
     expect(done.body.data.cashInHandPaise).toBe(o.grandTotalPaise);
     await helper.post(`${api}/riders/${ravi.id}/handovers`).send({ requestId: randomUUID(), amountPaise: o.grandTotalPaise });
 

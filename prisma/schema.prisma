@@ -506,6 +506,11 @@ model OrderStatusHistory {
   // Made by the server itself, not by a person: an unconfirmed order cancelled after the shop's time limit.
   isAutomatic Boolean     @default(false)
   createdAt   DateTime    @default(now())
+  // Retry key of the rider action that made this change ("rider:<uuid>"), with the SHA-256 of what it asked for:
+  // the same key again returns the first result, the same key with other content is refused. Both or neither
+  // (database check); null for every change not made through a rider action with a key.
+  requestId          String? @unique
+  requestFingerprint String?
 
   order     Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
   adminUser AdminUser? @relation(fields: [adminUserId], references: [id], onDelete: SetNull)

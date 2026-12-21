@@ -224,12 +224,16 @@ export async function reverseSale(
   });
 }
 
+/** The retry key and fingerprint of the rider action that makes a status change (see rider-actions.service). */
+export type StatusRequestKey = { requestId: string; requestFingerprint: string };
+
 export function addStatusHistory(
   tx: TransactionClient,
   orderId: string,
   status: OrderStatus,
   note: string | null,
-  adminUserId?: string
+  adminUserId?: string,
+  request?: StatusRequestKey
 ) {
-  return tx.orderStatusHistory.create({ data: { orderId, status, note, adminUserId } });
+  return tx.orderStatusHistory.create({ data: { orderId, status, note, adminUserId, ...(request ?? {}) } });
 }

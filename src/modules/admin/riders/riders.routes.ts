@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { type Response, Router } from 'express';
 
 import { sendDownload, sendSuccess } from '../../../lib/http.js';
 import { idParamsSchema } from '../../../lib/params.js';
@@ -8,12 +8,14 @@ import { getAdmin, requireRole } from '../../../middleware/admin-auth.js';
 import { cashInHand, recordCorrection, recordHandover, riderLedger } from './rider-cash.service.js';
 import { XLSX_CONTENT_TYPE } from '../../../lib/xlsx.js';
 import { dailyCashWorkbook, riderHistoryWorkbook } from './rider-exports.service.js';
-import { dailyCash, riderDetail, riderHistory } from './rider-reports.service.js';
+import { dailyCash, riderDetail, riderHistory, riderOwnHistory } from './rider-reports.service.js';
 import {
-  correctionBody, dayQuery, handoverBody, ledgerQuery, periodQuery, riderDeliveredBody, riderFailedBody, riderMissedBody, riderPickedUpBody,
+  appDeliveredBody, appFailedBody, appMissedBody, appPickedUpBody, appStartBody, correctionBody, dayQuery, handoverBody, ledgerQuery,
+  operationParams, periodQuery, riderDeliveredBody, riderFailedBody, riderHistoryQuery, riderMissedBody, riderPickedUpBody, riderStartBody,
 } from './riders.schemas.js';
 import { listRiders, riderToday } from './riders.service.js';
 import { markDelivered, markDeliveryFailed, markPickedUp, markPickupMissed, startDelivery } from './rider-actions.service.js';
+import { lookupOperation } from './rider-operations.service.js';
 
 /** For the shop (Admin, Super Admin): riders, their cash and their history. */
 export const adminRidersRouter = Router();
@@ -56,37 +58,58 @@ adminCashRouter.get('/daily/export', async (req, res) => {
   sendDownload(res, { ...(await dailyCashWorkbook(dayQuery.parse(req.query).date)), contentType: XLSX_CONTENT_TYPE });
 });
 
+/** An action's answer; a repeat of an earlier request also says so in a header, like the order API. */
+function sendAction(res: Response, answer: { result: 'APPLIED' | 'REPLAYED' }) {
+  if (answer.result === 'REPLAYED') res.set('Idempotent-Replayed', 'true');
+  sendSuccess(res, answer);
+}
+
+const MY_DAY_BODIES = { start: riderStartBody, delivered: riderDeliveredBody, failed: riderFailedBody, pickedUp: riderPickedUpBody, missed: riderMissedBody };
+const APP_BODIES = { start: appStartBody, delivered: appDeliveredBody, failed: appFailedBody, pickedUp: appPickedUpBody, missed: appMissedBody };
+
 /**
  * For a signed-in rider, and only about themselves: every query and action is scoped to the session's own
- * account, so another rider's task simply does not exist from here. Served twice with the same handlers:
- * under /admin/rider for the panel's My day (cookie sign-in) and under /rider for the rider app (token sign-in).
+ * account, so another rider's task simply does not exist from here. Built twice with the same handlers:
+ * under /admin/rider for the panel's My day (cookie sign-in; request and attempt keys optional, so pages opened
+ * before they existed keep working) and under /rider for the rider app (token sign-in; both keys required).
  */
-export const riderSelfRouter = Router();
-riderSelfRouter.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
-riderSelfRouter.get('/today', async (_req, res) => sendSuccess(res, await riderToday(getAdmin(res).id)));
-/** The cash the signed-in rider holds right now. */
-riderSelfRouter.get('/cash', async (_req, res) => sendSuccess(res, { cashInHandPaise: await cashInHand(prisma, getAdmin(res).id) }));
-/** The rider's own cash entries, newest first. */
-riderSelfRouter.get('/ledger', async (req, res) => {
-  const query = ledgerQuery.parse(req.query);
-  sendSuccess(res, await riderLedger(getAdmin(res).id, { ...query, ...shopDateRange(query.from, query.to) }));
-});
-riderSelfRouter.post('/orders/:id/start', async (req, res) => {
-  sendSuccess(res, await startDelivery(idParamsSchema.parse(req.params).id, getAdmin(res)));
-});
-riderSelfRouter.post('/orders/:id/delivered', async (req, res) => {
-  const { id } = idParamsSchema.parse(req.params);
-  sendSuccess(res, await markDelivered(id, riderDeliveredBody.parse(req.body), getAdmin(res)));
-});
-riderSelfRouter.post('/orders/:id/failed', async (req, res) => {
-  const { id } = idParamsSchema.parse(req.params);
-  sendSuccess(res, await markDeliveryFailed(id, riderFailedBody.parse(req.body), getAdmin(res)));
-});
-riderSelfRouter.post('/pickups/:id/picked-up', async (req, res) => {
-  const { id } = idParamsSchema.parse(req.params);
-  sendSuccess(res, await markPickedUp(id, riderPickedUpBody.parse(req.body), getAdmin(res)));
-});
-riderSelfRouter.post('/pickups/:id/missed', async (req, res) => {
-  const { id } = idParamsSchema.parse(req.params);
-  sendSuccess(res, await markPickupMissed(id, riderMissedBody.parse(req.body), getAdmin(res)));
-});
+export function createRiderSelfRouter({ requireKeys }: { requireKeys: boolean }) {
+  const bodies = requireKeys ? APP_BODIES : MY_DAY_BODIES;
+  const router = Router();
+  router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  router.get('/today', async (_req, res) => sendSuccess(res, await riderToday(getAdmin(res).id)));
+  /** The cash the signed-in rider holds right now. */
+  router.get('/cash', async (_req, res) => sendSuccess(res, { cashInHandPaise: await cashInHand(prisma, getAdmin(res).id) }));
+  /** The rider's own cash entries, newest first. */
+  router.get('/ledger', async (req, res) => {
+    const query = ledgerQuery.parse(req.query);
+    sendSuccess(res, await riderLedger(getAdmin(res).id, { ...query, ...shopDateRange(query.from, query.to) }));
+  });
+  /** The rider's own finished work and cash over at most 31 shop days. */
+  router.get('/history', async (req, res) => sendSuccess(res, await riderOwnHistory(getAdmin(res).id, riderHistoryQuery.parse(req.query))));
+  /** Whether one of the rider's own requests went through, by its request key. */
+  router.get('/operations/:requestId', async (req, res) => {
+    sendSuccess(res, await lookupOperation(getAdmin(res).id, operationParams.parse(req.params).requestId));
+  });
+  router.post('/orders/:id/start', async (req, res) => {
+    const { id } = idParamsSchema.parse(req.params);
+    sendAction(res, await startDelivery(id, bodies.start.parse(req.body ?? {}), getAdmin(res)));
+  });
+  router.post('/orders/:id/delivered', async (req, res) => {
+    const { id } = idParamsSchema.parse(req.params);
+    sendAction(res, await markDelivered(id, bodies.delivered.parse(req.body), getAdmin(res)));
+  });
+  router.post('/orders/:id/failed', async (req, res) => {
+    const { id } = idParamsSchema.parse(req.params);
+    sendAction(res, await markDeliveryFailed(id, bodies.failed.parse(req.body), getAdmin(res)));
+  });
+  router.post('/pickups/:id/picked-up', async (req, res) => {
+    const { id } = idParamsSchema.parse(req.params);
+    sendAction(res, await markPickedUp(id, bodies.pickedUp.parse(req.body), getAdmin(res)));
+  });
+  router.post('/pickups/:id/missed', async (req, res) => {
+    const { id } = idParamsSchema.parse(req.params);
+    sendAction(res, await markPickupMissed(id, bodies.missed.parse(req.body), getAdmin(res)));
+  });
+  return router;
+}

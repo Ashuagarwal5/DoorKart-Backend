@@ -16,7 +16,7 @@ import { adminUploadsRouter } from './uploads/admin-uploads.routes.js';
 import { adminReviewsRouter } from '../reviews/reviews.routes.js';
 import { adminReturnsRouter } from './returns/returns.routes.js';
 import { adminNotificationsRouter } from './notifications/admin-notifications.routes.js';
-import { adminCashRouter, adminRidersRouter, riderSelfRouter } from './riders/riders.routes.js';
+import { adminCashRouter, adminRidersRouter, createRiderSelfRouter } from './riders/riders.routes.js';
 
 /**
  * Everything under /api/v1/admin. The order of the lines is the security model:
@@ -34,7 +34,8 @@ export function createAdminRouter(loginRateLimit: LoginRateLimit, loginLimiters?
   router.use('/auth', createAdminAuthRouter(loginRateLimit, loginLimiters));
 
   router.use(requireAdmin);
-  router.use('/rider', requireRole('RIDER'), riderSelfRouter);
+  // My day: request and attempt keys optional, so panel pages opened before they existed keep working.
+  router.use('/rider', requireRole('RIDER'), createRiderSelfRouter({ requireKeys: false }));
 
   // Shop staff only. A rider who calls anything below gets 403.
   router.use(requireRole('SUPER_ADMIN', 'ADMIN'));

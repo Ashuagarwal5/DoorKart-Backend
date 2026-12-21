@@ -77,15 +77,19 @@ Shop (`/api/v1/admin`, cookie sign-in, ADMIN or SUPER_ADMIN):
 
 Rider, about themselves only. The panel's My day uses `/api/v1/admin/rider/*` with the cookie. The rider app uses `/api/v1/rider/*` with `Authorization: Bearer <token>`:
 
-- `POST /api/v1/rider/auth/login` with `{ email, password }` returns `{ token, expiresAt, rider }`. It only signs in rider accounts; a shop account gets the same answer as a wrong password. It shares the panel's sign-in attempt limits.
-- `POST /auth/logout`, `GET /auth/me`
-- `GET /today`: the rider's open deliveries and pickups, with `cashInHandPaise`.
+- `POST /api/v1/rider/auth/login` with `{ email, password }` returns `{ token, expiresAt, rider, api: { version } }`. It only signs in rider accounts; a shop account gets the same answer as a wrong password. It shares the panel's sign-in attempt limits.
+- `POST /auth/logout`, `GET /auth/me` (`{ rider, api: { version } }`)
+- `GET /today`: the rider's open deliveries and pickups, with `cashInHandPaise`. Every task carries its `attemptKey`; every delivery a yes/no `cashRisk` (the shop flagged the customer RISKY_COD or BLOCKED; never which flag, never its note).
 - `GET /cash`, `GET /ledger`
-- `POST /orders/:id/start`: a packed order goes out for delivery.
-- `POST /orders/:id/delivered` with `{ requestId, cashCollectedPaise }`. The delivery and the cash are saved together. Less than the amount due is allowed; more is refused.
-- `POST /orders/:id/failed` with `{ reason }`.
-- `POST /pickups/:id/picked-up` with `{ requestId, receiptNumber?, note? }`. The receipt number is required when the refund is paid at the door.
-- `POST /pickups/:id/missed` with `{ requestId, reason }`.
+- `GET /history?from&to&page&limit`: the rider's own finished work (delivered, failed, picked up, missed, moved away) and cash, over at most 31 IST shop days, paged.
+- `GET /operations/:requestId`: whether one of the rider's own requests went through, by its request key.
+- `POST /orders/:id/start` with `{ requestId, attemptKey }`: a packed order goes out for delivery.
+- `POST /orders/:id/delivered` with `{ requestId, attemptKey, cashCollectedPaise }`. The delivery and the cash are saved together. Less than the amount due is allowed; more is refused.
+- `POST /orders/:id/failed` with `{ requestId, attemptKey, reason }`.
+- `POST /pickups/:id/picked-up` with `{ requestId, attemptKey, receiptNumber?, note? }`. The receipt number is required when the refund is paid at the door.
+- `POST /pickups/:id/missed` with `{ requestId, attemptKey, reason }`.
+
+On `/api/v1/rider` both keys are required on every action. My day (`/api/v1/admin/rider`) runs the same handlers and may leave them out (pages opened before they existed keep working); it sends them too. Details of the keys, answers and recovery: `docs/rider-app.md`.
 
 The token is stored only as a hash, checked on every request, and ends at once on sign-out or deactivation. Cookies are never read on `/api/v1/rider`.
 
@@ -96,4 +100,5 @@ Every money action carries a `requestId` (UUID). Retrying with the same id and t
 - Payments, refunds and reversals lock the order row.
 - Ledger writes and handovers lock the rider row; deactivation takes the same lock, so neither can pass the other.
 - A rider's actions lock the order and re-check, under that lock, that it is still theirs.
-- "Delivered" and "failed" retries by the same rider return the current state instead of failing.
+- Every rider action is checked first by its request key (a repeat answers REPLAYED; the same key with other content is refused) and then by its attempt key (an action made against an earlier state of the task is refused with `TASK_CHANGED`). Order actions keep their key and fingerprint on the status-history row they write (`OrderStatusHistory.requestId` / `requestFingerprint`); pickups on their return-case event. See `docs/rider-app.md`.
+- Without keys (older My day pages), "delivered" and "failed" retries by the same rider return the current state instead of failing, as before.

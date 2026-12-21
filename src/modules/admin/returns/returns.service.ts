@@ -8,6 +8,7 @@ import { emitReturnEvents } from '../../notifications/emitters.js';
 import { EVENT_KEYS, type EventKey } from '../../notifications/events.js';
 import { netCashBetween } from '../payments/payments.service.js';
 import { activeRider, assignPickupInTx } from '../riders/riders.service.js';
+import { pickupAttemptKey } from '../riders/rider-attempts.js';
 import { recordRefundPaidInTx } from '../riders/rider-cash.service.js';
 import {
   caseInclude as include, checkReturnItems, fail, fingerprint, GOODS_WITH_CUSTOMER, hasOpenCase, insertReturnCase, lockOrder, orderSelect,
@@ -94,8 +95,16 @@ export async function createReturn(input: CreateReturnInput, admin: AdminContext
  * (goodsStage) and the cash refund (refundPaidAt). The case completes by itself once every track that
  * applies is finished.
  */
-/** `onlyForRiderId`: the rider app's door, which may only act on that rider's own pickups. */
-export async function actOnReturn(id: string, input: ReturnActionInput, admin: AdminContext, options: { onlyForRiderId?: string } = {}) {
+type ActOptions = {
+  /** The rider's door (app or My day), which may only act on that rider's own pickups. */
+  onlyForRiderId?: string;
+  /** A rider step's attempt key: refused with TASK_CHANGED when the pickup has changed since the rider saw it. */
+  expectAttemptKey?: string | undefined;
+  /** Set to when the step was first done, when this request key had already done it (a replay). */
+  replay?: { at: Date | null };
+};
+
+export async function actOnReturn(id: string, input: ReturnActionInput, admin: AdminContext, options: ActOptions = {}) {
   const normalized = input.action === 'RECEIVE' ? { ...input, items: [...input.items].sort((a,b) => a.itemId.localeCompare(b.itemId)) } : input;
   const hash = fingerprint(normalized);
   try {
@@ -105,12 +114,23 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
       // All case mutations serialize on the order, then touch case/items/products in that order.
       const order = await lockOrder(tx, ref.orderId);
       const row = await tx.returnCase.findUniqueOrThrow({ where: { id }, include });
-      // Checked under the order lock, so a pickup moved to another rider meanwhile is refused.
-      if (options.onlyForRiderId && row.pickupRiderId !== options.onlyForRiderId) throw notFound('RETURN_NOT_FOUND', 'This pickup is not on your list.');
       const prior = await tx.returnCaseEvent.findUnique({ where: { caseId_requestId: { caseId: id, requestId: input.requestId } } });
+      // A rider's repeat of their own step is answered from that step, even if the pickup has moved on since.
+      const ownReplay = Boolean(prior && options.onlyForRiderId && prior.adminId === options.onlyForRiderId && prior.requestFingerprint === hash);
+      // Checked under the order lock, so a pickup moved to another rider meanwhile is refused.
+      if (options.onlyForRiderId && row.pickupRiderId !== options.onlyForRiderId && !ownReplay) throw notFound('RETURN_NOT_FOUND', 'This pickup is not on your list.');
       if (prior) {
-        if (prior.requestFingerprint !== hash) throw conflict('IDEMPOTENCY_CONFLICT', 'This action key was used for different details.');
+        if (prior.requestFingerprint !== hash || (options.onlyForRiderId && prior.adminId !== options.onlyForRiderId)) {
+          throw conflict('IDEMPOTENCY_CONFLICT', 'This action key was used for different details.');
+        }
+        if (options.replay) options.replay.at = prior.createdAt;
         return dto(row);
+      }
+      if (options.expectAttemptKey !== undefined) {
+        const currentKey = await pickupAttemptKey(tx, { id: row.id, orderId: row.orderId, pickupRiderId: row.pickupRiderId });
+        if (currentKey !== options.expectAttemptKey) {
+          throw conflict('TASK_CHANGED', 'This pickup has changed since you last loaded it. Refresh to see where it stands.', { attemptKey: currentKey, goodsStage: row.goodsStage });
+        }
       }
       const now = new Date();
       const amount = row.approvedAmountPaise ?? 0;

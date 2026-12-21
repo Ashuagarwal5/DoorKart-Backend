@@ -1,5 +1,6 @@
 import type { PaymentEntryKind, RiderCashEntryType } from '../../../generated/prisma/client.js';
 import { notFound } from '../../../lib/errors.js';
+import { pageResult } from '../../../lib/pagination.js';
 import { prisma } from '../../../lib/prisma.js';
 import { shopDateRange, shopDayKey } from '../../../lib/time.js';
 import { cashInHand } from './rider-cash.service.js';
@@ -106,6 +107,102 @@ export async function riderHistory(riderId: string, from?: string, to?: string) 
       task: move.orderId ? `Order ${move.order?.orderNumber ?? ''}`.trim() : `Pickup ${caseRef(move.returnCaseId ?? '')}`,
     })),
     entries: entries.map(({ order, returnCaseId, ...entry }) => ({ ...entry, orderNumber: order?.orderNumber ?? null, returnReference: returnCaseId ? caseRef(returnCaseId) : null })),
+  };
+}
+
+export type RiderHistoryEvent = {
+  type: 'DELIVERED' | 'DELIVERY_FAILED' | 'PICKED_UP' | 'PICKUP_MISSED' | 'MOVED_AWAY';
+  at: Date;
+  orderNumber: string;
+  returnReference: string | null;
+  customerName: string;
+  area: string;
+  /** Cash this rider took (delivered) or handed back (picked up) for this task in the period; null when none. */
+  cashPaise: number | null;
+  /** The rider's own words for a failed delivery or a missed pickup; never a staff note. */
+  reason: string | null;
+  recordedBy: 'YOU' | 'SHOP';
+};
+
+/**
+ * The signed-in rider's own work in a period of shop days (IST), for the rider app and My day: what was delivered,
+ * failed, picked up or missed, what was moved away from them, and their cash for the period. Only what the rider
+ * needs: order number, customer name and area, never phone numbers, addresses, other riders' or staff names, why a
+ * task was moved, staff notes or customer flags. Display only: the app never uses it to decide whether an action
+ * happened (it asks by request key instead).
+ */
+export async function riderOwnHistory(riderId: string, query: { from?: string | undefined; to?: string | undefined; page: number; limit: number }) {
+  const from = query.from ?? query.to ?? shopDayKey(new Date());
+  const range = dayRange(from, query.to ?? from);
+  const when = within(range);
+  const orderFields = { select: { id: true, orderNumber: true, customerName: true, area: true } } as const;
+  const [delivered, failed, pickupSteps, moves, entries, opening] = await Promise.all([
+    prisma.orderStatusHistory.findMany({
+      where: { status: 'DELIVERED', createdAt: when, order: { riderId } },
+      select: { createdAt: true, adminUserId: true, order: orderFields },
+    }),
+    prisma.orderStatusHistory.findMany({
+      where: { status: 'DELIVERY_FAILED', createdAt: when, OR: [{ adminUserId: riderId }, { order: { riderId } }] },
+      select: { createdAt: true, adminUserId: true, note: true, order: orderFields },
+    }),
+    prisma.returnCaseEvent.findMany({
+      where: { action: { in: ['PICK_UP', 'PICKUP_FAILED'] }, createdAt: when, OR: [{ adminId: riderId }, { case: { pickupRiderId: riderId } }] },
+      select: { action: true, createdAt: true, adminId: true, note: true, caseId: true, case: { select: { order: orderFields } } },
+    }),
+    prisma.riderAssignment.findMany({
+      where: { fromRiderId: riderId, createdAt: when },
+      select: { createdAt: true, returnCaseId: true, order: orderFields, returnCase: { select: { order: orderFields } } },
+    }),
+    prisma.riderCashEntry.findMany({ where: { riderId, happenedAt: when }, select: { type: true, amountPaise: true, orderId: true, returnCaseId: true } }),
+    range.start ? prisma.riderCashEntry.aggregate({ where: { riderId, happenedAt: { lt: range.start } }, _sum: { amountPaise: true } }) : Promise.resolve({ _sum: { amountPaise: 0 } }),
+  ]);
+  const cashFor = (type: RiderCashEntryType, match: (entry: (typeof entries)[number]) => boolean) => {
+    const total = entries.filter((entry) => entry.type === type && match(entry)).reduce((sum, entry) => sum + entry.amountPaise, 0);
+    return total === 0 ? null : Math.abs(total);
+  };
+  const who = (adminId: string | null): 'YOU' | 'SHOP' => (adminId === riderId ? 'YOU' : 'SHOP');
+  type OrderRef = { id: string; orderNumber: string; customerName: string; area: string };
+  const base = (order: OrderRef) => ({ orderNumber: order.orderNumber, customerName: order.customerName, area: order.area });
+
+  const events: RiderHistoryEvent[] = [
+    ...delivered.map((row) => ({
+      type: 'DELIVERED' as const, at: row.createdAt, ...base(row.order), returnReference: null,
+      cashPaise: cashFor('COD_COLLECTED', (entry) => entry.orderId === row.order.id), reason: null, recordedBy: who(row.adminUserId),
+    })),
+    ...failed.map((row) => ({
+      type: 'DELIVERY_FAILED' as const, at: row.createdAt, ...base(row.order), returnReference: null,
+      cashPaise: null, reason: row.adminUserId === riderId ? row.note : null, recordedBy: who(row.adminUserId),
+    })),
+    ...pickupSteps.map((row) => ({
+      type: row.action === 'PICK_UP' ? 'PICKED_UP' as const : 'PICKUP_MISSED' as const, at: row.createdAt, ...base(row.case.order),
+      returnReference: caseRef(row.caseId),
+      cashPaise: row.action === 'PICK_UP' ? cashFor('REFUND_PAID', (entry) => entry.returnCaseId === row.caseId) : null,
+      reason: row.action === 'PICKUP_FAILED' && row.adminId === riderId ? row.note : null, recordedBy: who(row.adminId),
+    })),
+    ...moves.flatMap((row) => {
+      const order = row.order ?? row.returnCase?.order;
+      return order ? [{
+        type: 'MOVED_AWAY' as const, at: row.createdAt, ...base(order),
+        returnReference: row.returnCaseId ? caseRef(row.returnCaseId) : null, cashPaise: null, reason: null, recordedBy: 'SHOP' as const,
+      }] : [];
+    }),
+  ].sort((a, b) => b.at.getTime() - a.at.getTime() || a.orderNumber.localeCompare(b.orderNumber));
+
+  const openingPaise = opening._sum.amountPaise ?? 0;
+  const sum = (type: RiderCashEntryType) => entries.filter((entry) => entry.type === type).reduce((total, entry) => total + entry.amountPaise, 0);
+  const start = (query.page - 1) * query.limit;
+  return {
+    from: range.from,
+    to: range.to,
+    cash: {
+      openingPaise,
+      collectedPaise: sum('COD_COLLECTED'),
+      refundsPaidPaise: -sum('REFUND_PAID'),
+      handedOverPaise: -sum('HANDOVER'),
+      correctionsPaise: sum('CORRECTION'),
+      closingPaise: openingPaise + entries.reduce((total, entry) => total + entry.amountPaise, 0),
+    },
+    events: pageResult(events.slice(start, start + query.limit), events.length, query),
   };
 }
 

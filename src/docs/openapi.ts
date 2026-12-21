@@ -46,6 +46,11 @@ import { receivePaymentBody, refundAdvanceBody, reversePaymentBody } from '../mo
 import { createReturnBody, pickupsQuery, reconciliationQuery, returnActionBody, returnListQuery } from '../modules/admin/returns/returns.schemas.js';
 import { createCustomerReturnBody, quoteCustomerReturnBody, withdrawCustomerReturnBody } from '../modules/returns/customer-returns.schemas.js';
 import {
+  appDeliveredBody,
+  appFailedBody,
+  appMissedBody,
+  appPickedUpBody,
+  appStartBody,
   assignBody,
   bulkAssignBody,
   correctionBody,
@@ -53,10 +58,7 @@ import {
   handoverBody,
   ledgerQuery,
   periodQuery,
-  riderDeliveredBody,
-  riderFailedBody,
-  riderMissedBody,
-  riderPickedUpBody,
+  riderHistoryQuery,
 } from '../modules/admin/riders/riders.schemas.js';
 import { paginationQuery } from '../lib/pagination.js';
 
@@ -621,15 +623,47 @@ const schemas: Record<string, Json> = {
   },
   RiderActionResult: {
     type: 'object',
+    description: 'The answer to a rider order action. REPLAYED means this request key had already done it (the header `Idempotent-Replayed: true` says the same); `appliedAt` is when it was done, and `order` is the order as it is now, not a second result.',
     properties: {
+      result: { type: 'string', enum: ['APPLIED', 'REPLAYED'] },
+      appliedAt: { type: 'string', format: 'date-time' },
       order: {
-        type: 'object',
+        type: ['object', 'null'],
+        description: 'Null only for a replay after the order moved to another rider.',
         properties: {
           id: { type: 'string' }, orderNumber: { type: 'string' }, orderStatus: { type: 'string' }, paymentStatus: { type: 'string' },
           grandTotalPaise: { type: 'integer' }, amountPaidPaise: { type: 'integer' }, amountDuePaise: { type: 'integer' },
         },
       },
+      attemptKey: { type: ['string', 'null'], description: 'The order\'s attempt key now: send it with the next action on this order.' },
       cashInHandPaise: { type: 'integer' },
+    },
+  },
+  RiderPickupResult: {
+    type: 'object',
+    description: 'The answer to a rider pickup step; REPLAYED as for order actions.',
+    properties: {
+      result: { type: 'string', enum: ['APPLIED', 'REPLAYED'] },
+      appliedAt: { type: 'string', format: 'date-time' },
+      pickup: {
+        type: ['object', 'null'],
+        properties: { id: { type: 'string' }, reference: { type: 'string' }, goodsStage: { type: 'string' }, refundPaid: { type: 'boolean' } },
+      },
+      attemptKey: { type: ['string', 'null'] },
+      cashInHandPaise: { type: 'integer' },
+    },
+  },
+  RiderHistoryEvent: {
+    type: 'object',
+    description: 'One piece of the rider\'s finished work. Never carries phone numbers, addresses, staff or other riders\' names, why a task was moved, staff notes or customer flags.',
+    properties: {
+      type: { type: 'string', enum: ['DELIVERED', 'DELIVERY_FAILED', 'PICKED_UP', 'PICKUP_MISSED', 'MOVED_AWAY'] },
+      at: { type: 'string', format: 'date-time' },
+      orderNumber: { type: 'string' }, returnReference: { type: ['string', 'null'] },
+      customerName: { type: 'string' }, area: { type: 'string' },
+      cashPaise: { type: ['integer', 'null'], description: 'Cash this rider took (delivered) or handed back (picked up) for this task in the period.' },
+      reason: { type: ['string', 'null'], description: 'The rider\'s own reason for a failed delivery or a missed pickup.' },
+      recordedBy: { type: 'string', enum: ['YOU', 'SHOP'] },
     },
   },
   AdminOrder: {
@@ -722,6 +756,8 @@ const responses: Record<string, Json> = {
 // ---------------------------------------------------------------- operations
 
 const REQUEST_ID = '3f2b8c1e-7a4d-4e9b-9c2a-1d5e8f7a6b40';
+/** An attempt key as /rider/today gives it (opaque to clients). */
+const ATTEMPT_KEY = 'a1.5f0c2e9a7b6d4c3e2f1a0b9c8d7e6f5a';
 const RIDER_ID = 'clx9r2k4a0001abcd1234rider0';
 const PAYMENT_ID = 'clx9y2k4a0001abcd1234paymnt';
 const RETURN_ID = 'clx9t2k4a0001abcd1234return';
@@ -1535,16 +1571,16 @@ const paths: Record<string, Record<string, Json>> = {
   '/rider/auth/login': {
     post: operation({
       tag: 'Rider app', summary: 'Rider sign in (returns a bearer token)', security: 'none',
-      description: 'Rider accounts only: a shop account gets the same `INVALID_CREDENTIALS` answer as a wrong password. Send the token as `Authorization: Bearer <token>` on every other `/rider` request. It ends at once on sign-out or when the rider is deactivated. Shares the admin panel\'s sign-in attempt limits.',
+      description: 'Rider accounts only: a shop account gets the same `INVALID_CREDENTIALS` answer as a wrong password. Send the token as `Authorization: Bearer <token>` on every other `/rider` request. It ends at once on sign-out or when the rider is deactivated. Shares the admin panel\'s sign-in attempt limits. `api.version` says what this server supports: version 2 has request and attempt keys, exact replays, `TASK_CHANGED`, `/history` and `/operations`. The app sends no action to a server below the version it needs.',
       body: jsonBody('POST /rider/auth/login', loginBodySchema, {
         valid: { summary: 'Rider', value: { email: 'ravi@doorkart.in', password: 'the-rider-password' } },
       }),
-      data: { type: 'object', additionalProperties: true }, example: { token: 'p0Q3sJ8m-rider-session-token-example', expiresAt: '2026-12-04T09:30:00.000Z', rider: { id: RIDER_ID, name: 'Ravi Kumar', email: 'ravi@doorkart.in' } },
+      data: { type: 'object', additionalProperties: true }, example: { token: 'p0Q3sJ8m-rider-session-token-example', expiresAt: '2026-12-04T09:30:00.000Z', rider: { id: RIDER_ID, name: 'Ravi Kumar', email: 'ravi@doorkart.in' }, api: { version: 2 } },
       errors: [400, [401, 'INVALID_CREDENTIALS', 'Incorrect email or password.'], 429],
     }),
   },
   '/rider/auth/me': {
-    get: operation({ tag: 'Rider app', summary: 'Who am I', security: 'rider', data: { type: 'object', additionalProperties: true }, example: { rider: { id: RIDER_ID, name: 'Ravi Kumar', email: 'ravi@doorkart.in' } }, errors: [401, 403] }),
+    get: operation({ tag: 'Rider app', summary: 'Who am I, and what this server supports', security: 'rider', data: { type: 'object', additionalProperties: true }, example: { rider: { id: RIDER_ID, name: 'Ravi Kumar', email: 'ravi@doorkart.in' }, api: { version: 2 } }, errors: [401, 403] }),
   },
   '/rider/auth/logout': {
     post: operation({ tag: 'Rider app', summary: 'Sign out (ends this token)', security: 'rider', data: { type: 'object', properties: { loggedOut: { type: 'boolean' } } }, example: { loggedOut: true }, errors: [401] }),
@@ -1552,9 +1588,9 @@ const paths: Record<string, Record<string, Json>> = {
   '/rider/today': {
     get: operation({
       tag: 'Rider app', summary: 'My open deliveries and pickups, and the cash I hold', security: 'rider',
-      description: 'Only the signed-in rider\'s own work. Each delivery says how much cash to collect (`amountDuePaise`, 0 when prepaid); each pickup how much cash to hand back at the door (`refundAtDoorPaise`).',
+      description: 'Only the signed-in rider\'s own work. Each delivery says how much cash to collect (`amountDuePaise`, 0 when prepaid); each pickup how much cash to hand back at the door (`refundAtDoorPaise`). Every task carries its `attemptKey`: send it back with an action on that task. `cashRisk` is yes or no only (the shop flagged the customer); show "collect the cash before handing over the goods" only when money is due.',
       data: { type: 'object', additionalProperties: true },
-      example: { cashInHandPaise: 23000, deliveries: [{ id: ORDER_ID, orderNumber: ORDER_NUMBER, orderStatus: 'OUT_FOR_DELIVERY', customerName: 'Asha Verma', customerPhone: '9876543210', ...exampleDeliveryAddress, totalPaise: 23000, amountDuePaise: 23000, items: [{ productName: 'Classmate Notebook A4 (180 pages)', packLabel: null, quantity: 2 }] }], pickups: [] },
+      example: { cashInHandPaise: 23000, deliveries: [{ id: ORDER_ID, orderNumber: ORDER_NUMBER, orderStatus: 'OUT_FOR_DELIVERY', customerName: 'Asha Verma', customerPhone: '9876543210', ...exampleDeliveryAddress, totalPaise: 23000, amountDuePaise: 23000, cashRisk: false, attemptKey: ATTEMPT_KEY, items: [{ productName: 'Classmate Notebook A4 (180 pages)', packLabel: null, quantity: 2 }] }], pickups: [] },
       errors: [401, 403],
     }),
   },
@@ -1564,52 +1600,84 @@ const paths: Record<string, Record<string, Json>> = {
   '/rider/ledger': {
     get: operation({ tag: 'Rider app', summary: 'My cash entries, newest first', security: 'rider', parameters: queryParameters(ledgerQuery, { page: 1, limit: 10 }), data: page(ref('RiderCashEntry')), example: { items: [exampleCashEntry], pagination: { page: 1, limit: 10, total: 1, totalPages: 1 } }, errors: [400, 401, 403] }),
   },
+  '/rider/history': {
+    get: operation({
+      tag: 'Rider app', summary: 'My finished work and cash over a few shop days', security: 'rider', parameters: queryParameters(riderHistoryQuery, { from: '2026-11-04', to: '2026-11-04', page: 1, limit: 25 }),
+      description: 'Shop days in IST, today by default, at most 31 days and none in the future. Events newest first, a page at a time, with the period\'s cash (opening, collected, refunds, handed over, corrections, closing). Display only: to know whether a request went through, ask `/rider/operations/{requestId}`.',
+      data: { type: 'object', additionalProperties: true },
+      example: {
+        from: '2026-11-04', to: '2026-11-04',
+        cash: { openingPaise: 0, collectedPaise: 23000, refundsPaidPaise: 0, handedOverPaise: 0, correctionsPaise: 0, closingPaise: 23000 },
+        events: { items: [{ type: 'DELIVERED', at: NOW, orderNumber: ORDER_NUMBER, returnReference: null, customerName: 'Asha Verma', area: 'Shastri Nagar', cashPaise: 23000, reason: null, recordedBy: 'YOU' }], pagination: { page: 1, limit: 25, total: 1, totalPages: 1 } },
+      },
+      errors: [400, 401, 403],
+    }),
+  },
+  '/rider/operations/{requestId}': {
+    get: operation({
+      tag: 'Rider app', summary: 'Did my request go through?', security: 'rider',
+      parameters: [pathParam('requestId', 'The request key (UUID) the app sent with the action', REQUEST_ID)],
+      description: 'Looks the request key up where each action keeps it, only among the signed-in rider\'s own actions: exact, whatever the date, never by matching history. `applied` is null when this rider\'s key did nothing (or is not this rider\'s). `operationRef` is the short code the app shows. `settlement` stays null until shop settlements exist. Read-only.',
+      data: { type: 'object', additionalProperties: true },
+      example: { requestId: REQUEST_ID, operationRef: '3F2B-8C1E', applied: { action: 'DELIVERED', taskType: 'ORDER', taskId: ORDER_ID, reference: ORDER_NUMBER, appliedAt: NOW }, settlement: null },
+      errors: [400, 401, 403],
+    }),
+  },
   '/rider/orders/{id}/start': {
-    post: operation({ tag: 'Rider app', summary: 'A packed order leaves with me', security: 'rider', parameters: [idParam('Order', ORDER_ID)], description: 'PACKED → OUT_FOR_DELIVERY. Calling it again once on its way answers with the current state.', data: ref('RiderActionResult'), example: { order: { ...exampleRiderOrderResult, orderStatus: 'OUT_FOR_DELIVERY' }, cashInHandPaise: 0 }, errors: [401, 403, [404, 'ORDER_NOT_FOUND', 'This order is not on your list.'], 409] }),
+    post: operation({
+      tag: 'Rider app', summary: 'A packed order leaves with me', security: 'rider', parameters: [idParam('Order', ORDER_ID)],
+      description: 'PACKED → OUT_FOR_DELIVERY. Like every rider action it needs `requestId` (the same key again answers REPLAYED with the first result) and `attemptKey` (refused with `TASK_CHANGED` when the order changed since it was read, e.g. the shop sent it out itself).',
+      body: jsonBody('POST /rider/orders/{id}/start', appStartBody, {
+        valid: { summary: 'Leaving with it', value: { requestId: REQUEST_ID, attemptKey: ATTEMPT_KEY } },
+      }),
+      data: ref('RiderActionResult'), example: { result: 'APPLIED', appliedAt: NOW, order: { ...exampleRiderOrderResult, orderStatus: 'OUT_FOR_DELIVERY', paymentStatus: 'PENDING', amountPaidPaise: 0, amountDuePaise: 23000 }, attemptKey: ATTEMPT_KEY, cashInHandPaise: 0 },
+      errors: [400, 401, 403, [404, 'ORDER_NOT_FOUND', 'This order is not on your list.'], [409, 'TASK_CHANGED', 'This delivery has changed since you last loaded it. Refresh to see where it stands.']],
+    }),
   },
   '/rider/orders/{id}/delivered': {
     post: operation({
       tag: 'Rider app', summary: 'Delivered, with the cash I collected', security: 'rider', parameters: [idParam('Order', ORDER_ID)],
-      description: 'The delivery and the cash are saved together or not at all. `cashCollectedPaise` is required (0 when nothing was taken, e.g. prepaid); less than the amount due is allowed (the rest stays due), more is refused. The cash then counts as mine until I hand it in. Safe to retry with the same `requestId`.',
-      body: jsonBody('POST /rider/orders/{id}/delivered', riderDeliveredBody, {
-        cash: { summary: 'Collected the full amount', value: { requestId: REQUEST_ID, cashCollectedPaise: 23000 } },
-        prepaid: { summary: 'Prepaid: collected nothing', value: { requestId: REQUEST_ID, cashCollectedPaise: 0 } },
+      description: 'The delivery and the cash are saved together or not at all. `cashCollectedPaise` is required (0 when nothing was taken, e.g. prepaid); less than the amount due is allowed (the rest stays due), more is refused. The cash then counts as mine until I hand it in. The same `requestId` again answers REPLAYED and never records cash twice; with other content it is refused (`IDEMPOTENCY_CONFLICT`). An `attemptKey` from an earlier trip, assignment or payment state is refused with `TASK_CHANGED`.',
+      body: jsonBody('POST /rider/orders/{id}/delivered', appDeliveredBody, {
+        cash: { summary: 'Collected the full amount', value: { requestId: REQUEST_ID, attemptKey: ATTEMPT_KEY, cashCollectedPaise: 23000 } },
+        prepaid: { summary: 'Prepaid: collected nothing', value: { requestId: REQUEST_ID, attemptKey: ATTEMPT_KEY, cashCollectedPaise: 0 } },
       }),
-      data: ref('RiderActionResult'), example: { order: exampleRiderOrderResult, cashInHandPaise: 23000 },
-      errors: [400, 401, 403, [404, 'ORDER_NOT_FOUND', 'This order is not on your list.'], [409, 'INVALID_ORDER_TRANSITION', 'Start the delivery first: this order is not out for delivery.'], [422, 'PAYMENT_NOT_ALLOWED', 'Only ₹230.00 is due on this order.']],
+      data: ref('RiderActionResult'), example: { result: 'APPLIED', appliedAt: NOW, order: exampleRiderOrderResult, attemptKey: ATTEMPT_KEY, cashInHandPaise: 23000 },
+      errors: [400, 401, 403, [404, 'ORDER_NOT_FOUND', 'This order is not on your list.'], [409, 'TASK_CHANGED', 'This delivery has changed since you last loaded it. Refresh to see where it stands.'], [409, 'IDEMPOTENCY_CONFLICT', 'This retry key was already used for a different action.'], [409, 'INVALID_ORDER_TRANSITION', 'Start the delivery first: this order is not out for delivery.'], [422, 'PAYMENT_NOT_ALLOWED', 'Only ₹230.00 is due on this order.']],
     }),
   },
   '/rider/orders/{id}/failed': {
     post: operation({
       tag: 'Rider app', summary: 'Could not deliver, with the reason', security: 'rider', parameters: [idParam('Order', ORDER_ID)],
-      description: 'OUT_FOR_DELIVERY → DELIVERY_FAILED; the goods come back and the shop sends it out again or cancels it. Refused if money was taken on this trip until that is refunded or reversed. Repeating it with the same reason answers with the current state.',
-      body: jsonBody('POST /rider/orders/{id}/failed', riderFailedBody, {
-        valid: { summary: 'Customer not at home', value: { reason: 'Customer not at home' } },
+      description: 'OUT_FOR_DELIVERY → DELIVERY_FAILED; the goods come back and the shop sends it out again or cancels it. Refused if money was taken on this trip until that is refunded or reversed. The same `requestId` again answers REPLAYED even after the shop sent the order out again; an `attemptKey` from an earlier trip is refused with `TASK_CHANGED`, so a late request never fails a newer trip.',
+      body: jsonBody('POST /rider/orders/{id}/failed', appFailedBody, {
+        valid: { summary: 'Customer not at home', value: { requestId: REQUEST_ID, attemptKey: ATTEMPT_KEY, reason: 'Customer not at home' } },
       }),
-      data: ref('RiderActionResult'), example: { order: { ...exampleRiderOrderResult, orderStatus: 'DELIVERY_FAILED', paymentStatus: 'PENDING', amountPaidPaise: 0, amountDuePaise: 23000 }, cashInHandPaise: 0 },
-      errors: [400, 401, 403, [404, 'ORDER_NOT_FOUND', 'This order is not on your list.'], [409, 'INVALID_ORDER_TRANSITION', 'Money was taken on this delivery, so it cannot be marked failed. Refund it to the customer first or, if it was recorded by mistake, reverse it.']],
+      data: ref('RiderActionResult'), example: { result: 'APPLIED', appliedAt: NOW, order: { ...exampleRiderOrderResult, orderStatus: 'DELIVERY_FAILED', paymentStatus: 'PENDING', amountPaidPaise: 0, amountDuePaise: 23000 }, attemptKey: ATTEMPT_KEY, cashInHandPaise: 0 },
+      errors: [400, 401, 403, [404, 'ORDER_NOT_FOUND', 'This order is not on your list.'], [409, 'TASK_CHANGED', 'This delivery has changed since you last loaded it. Refresh to see where it stands.'], [409, 'INVALID_ORDER_TRANSITION', 'Money was taken on this delivery, so it cannot be marked failed. Refund it to the customer first or, if it was recorded by mistake, reverse it.']],
     }),
   },
   '/rider/pickups/{id}/picked-up': {
     post: operation({
       tag: 'Rider app', summary: 'Picked up the return', security: 'rider', parameters: [idParam('Return case', RETURN_ID)],
-      description: 'When the refund is paid at the door, `receiptNumber` (the number on the cash handed back) is required and the refund comes out of the cash I hold. Safe to retry with the same `requestId`.',
-      body: jsonBody('POST /rider/pickups/{id}/picked-up', riderPickedUpBody, {
-        doorRefund: { summary: 'With a refund paid at the door', value: { requestId: REQUEST_ID, receiptNumber: 'DOOR-41' } },
-        plain: { summary: 'No refund at the door', value: { requestId: REQUEST_ID, note: 'Box opened, all parts there' } },
+      description: 'Only when every item is there and matches (partial pickups are not recorded here). When the refund is paid at the door, `receiptNumber` (the number on the cash handed back) is required and the refund comes out of the cash I hold. The same `requestId` again answers REPLAYED and never hands back cash twice; an `attemptKey` from before a reschedule, a move or a payment change is refused with `TASK_CHANGED`.',
+      body: jsonBody('POST /rider/pickups/{id}/picked-up', appPickedUpBody, {
+        doorRefund: { summary: 'With a refund paid at the door', value: { requestId: REQUEST_ID, attemptKey: ATTEMPT_KEY, receiptNumber: 'DOOR-41' } },
+        plain: { summary: 'No refund at the door', value: { requestId: REQUEST_ID, attemptKey: ATTEMPT_KEY, note: 'Box opened, all parts there' } },
       }),
-      data: { type: 'object', additionalProperties: true }, example: { pickup: { id: RETURN_ID, reference: 'RT-1234RT', goodsStage: 'PICKED_UP', refundPaid: true }, cashInHandPaise: 12500 },
-      errors: [400, 401, 403, [404, 'RETURN_NOT_FOUND', 'This pickup is not on your list.'], 409],
+      data: ref('RiderPickupResult'), example: { result: 'APPLIED', appliedAt: NOW, pickup: { id: RETURN_ID, reference: 'RT-1234RT', goodsStage: 'PICKED_UP', refundPaid: true }, attemptKey: ATTEMPT_KEY, cashInHandPaise: 12500 },
+      errors: [400, 401, 403, [404, 'RETURN_NOT_FOUND', 'This pickup is not on your list.'], [409, 'TASK_CHANGED', 'This pickup has changed since you last loaded it. Refresh to see where it stands.'], 409],
     }),
   },
   '/rider/pickups/{id}/missed': {
     post: operation({
       tag: 'Rider app', summary: 'Could not pick up, with the reason', security: 'rider', parameters: [idParam('Return case', RETURN_ID)],
-      body: jsonBody('POST /rider/pickups/{id}/missed', riderMissedBody, {
-        valid: { summary: 'Nobody home', value: { requestId: REQUEST_ID, reason: 'Nobody home, phone off' } },
+      description: 'The goods stay with the customer and the shop plans the pickup again. Request and attempt keys as for every rider action.',
+      body: jsonBody('POST /rider/pickups/{id}/missed', appMissedBody, {
+        valid: { summary: 'Nobody home', value: { requestId: REQUEST_ID, attemptKey: ATTEMPT_KEY, reason: 'Nobody home, phone off' } },
       }),
-      data: { type: 'object', additionalProperties: true }, example: { pickup: { id: RETURN_ID, reference: 'RT-1234RT', goodsStage: 'WAITING', refundPaid: false }, cashInHandPaise: 0 },
-      errors: [400, 401, 403, [404, 'RETURN_NOT_FOUND', 'This pickup is not on your list.'], 409],
+      data: ref('RiderPickupResult'), example: { result: 'APPLIED', appliedAt: NOW, pickup: { id: RETURN_ID, reference: 'RT-1234RT', goodsStage: 'WAITING', refundPaid: false }, attemptKey: ATTEMPT_KEY, cashInHandPaise: 0 },
+      errors: [400, 401, 403, [404, 'RETURN_NOT_FOUND', 'This pickup is not on your list.'], [409, 'TASK_CHANGED', 'This pickup has changed since you last loaded it. Refresh to see where it stands.'], 409],
     }),
   },
 };
