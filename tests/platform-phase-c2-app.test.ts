@@ -6,6 +6,7 @@ import {
 import {
   describePlace, geocodedPincode, landmarkFor, mergePinFields, metresBetween, shopName, suggestedFields,
 } from '../../App/BuyNest/src/features/addresses/pin-address.js';
+import { formatAddressLines, landmarkLine } from '../../App/BuyNest/src/features/addresses/address-types.js';
 
 const PIN = { latitude: 26.938912, longitude: 75.787301, pincode: '302019' };
 
@@ -96,5 +97,15 @@ describe('the app map pin', () => {
     // A landmark the customer typed is theirs: a tapped shop only asks.
     const typed = { ...emptyCheckoutDetails, landmark: 'Opposite the post office' };
     expect(mergePinFields(typed, { landmark: 'Near THE PIZZERIA' }, {}).conflicts).toEqual({ landmark: 'Near THE PIZZERIA' });
+  });
+
+  it('shows a landmark with "Near" once, whether the shop was tapped on the map or the name was typed', () => {
+    expect(landmarkLine(landmarkFor('THE PIZZERIA'))).toBe('Near THE PIZZERIA');
+    expect(landmarkLine('City Hospital')).toBe('Near City Hospital');
+    expect(landmarkLine('Opposite the post office')).toBe('Opposite the post office');
+    expect(landmarkLine('  ')).toBe('');
+    const address = { ...emptyCheckoutDetails, addressLine1: '12, Gandhi Nagar', landmark: 'Near THE PIZZERIA', city: 'Sambhar', state: 'Rajasthan', pincode: '303604' };
+    expect(formatAddressLines(address)).toEqual(['12, Gandhi Nagar', 'Near THE PIZZERIA', 'Sambhar - 303604', 'Rajasthan']);
+    expect(formatAddressLines({ ...address, landmark: '' })).toEqual(['12, Gandhi Nagar', 'Sambhar - 303604', 'Rajasthan']);
   });
 });
