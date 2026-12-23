@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { normalizeIndianMobile } from '../../lib/mobile.js';
+import { typedCouponCodeSchema } from '../coupons/coupons.schemas.js';
 
 const MAX_LINES_PER_ORDER = 50;
 export const MAX_QUANTITY_PER_LINE = 100;
@@ -88,6 +89,8 @@ export const createOrderBodySchema = z.strictObject({
   deliveryAreaId: z.string().trim().min(1).max(100).optional(),
   items: orderItemsSchema,
   paymentMethod: z.enum(['COD']),
+  /** Only the code: what it takes off is worked out here. An order whose coupon cannot be used is refused. */
+  couponCode: typedCouponCodeSchema.optional(),
   /**
    * The total the customer was shown. It is never used as a price: the order is refused when
    * the server's own total differs, so nobody is charged an amount they did not see.
@@ -108,6 +111,8 @@ export const quoteBodySchema = z
     pincode: pincodeSchema.optional(),
     ...pinFields,
     items: orderItemsSchema,
+    /** Needs a signed-in customer (see coupons.routes.ts). */
+    couponCode: typedCouponCodeSchema.optional(),
   })
   .refine((body) => body.deliveryAreaId !== undefined || body.pincode !== undefined, { message: 'Send the pincode (or a delivery area)', path: ['pincode'] })
   .refine(bothOrNeither, pinMessage);

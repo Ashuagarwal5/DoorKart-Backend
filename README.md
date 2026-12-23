@@ -113,7 +113,9 @@ Base URL: `http://localhost:4000/api/v1`
 | GET    | `/products/:identifier`        | By slug (preferred) or id                                    |
 | GET    | `/home-page`                   | What the website's home page shows; `content: null` = its standard page |
 | GET    | `/delivery-areas`              | Active areas with charges                                    |
-| POST   | `/orders`                      | Place an order                                               |
+| POST   | `/checkout/quote`              | The exact total now; optional `couponCode` (then signed in)  |
+| GET    | `/checkout/coupons`            | Coupons to offer the signed-in customer                      |
+| POST   | `/orders`                      | Place an order; optional `couponCode`                        |
 | GET    | `/orders/:orderNumber`         | Needs the `X-Tracking-Token` header                          |
 | POST   | `/orders/:orderNumber/cancel`  | Needs the `X-Tracking-Token` header; only while `PLACED`     |
 
@@ -230,6 +232,8 @@ and a wrong password, an unknown email and an inactive account all get the same 
 | GET/POST | `/categories`                        | List all / create                                    |
 | PATCH  | `/categories/:id`                      | Edit or deactivate                                   |
 | GET/PUT | `/home-page`                          | Read / save the website's home page: `{ version, content }`; `content: null` puts the standard page back |
+| GET/POST | `/coupons`                           | List all with their use / create (super admin)       |
+| PATCH/DELETE | `/coupons/:id`                   | Change or switch off; delete one no order used (super admin) |
 | GET/POST | `/delivery-areas`                    | List all / create                                    |
 | PATCH  | `/delivery-areas/:id`                  | Edit or deactivate                                   |
 | GET    | `/customers`, `/customers/:id`         | `search` (name/mobile), paging; order count, value, last order |

@@ -14,6 +14,7 @@ import { adminStaffRouter, createStaffAccessRouter } from './staff/admin-staff.r
 import { adminSecurityEventsRouter } from '../security/security-events.routes.js';
 import { adminUploadsRouter } from './uploads/admin-uploads.routes.js';
 import { adminHomePageRouter } from '../home-page/home-page.routes.js';
+import { adminCouponsRouter } from '../coupons/coupons.routes.js';
 import { adminReviewsRouter } from '../reviews/reviews.routes.js';
 import { adminReturnsRouter } from './returns/returns.routes.js';
 import { adminNotificationsRouter } from './notifications/admin-notifications.routes.js';
@@ -48,6 +49,7 @@ export function createAdminRouter(loginRateLimit: LoginRateLimit, loginLimiters?
   router.use('/products', adminProductsRouter);
   router.use('/categories', adminCategoriesRouter);
   router.use('/home-page', adminHomePageRouter);
+  router.use('/coupons', adminCouponsRouter);
   router.use('/delivery-areas', adminDeliveryAreasRouter);
   router.use('/customers', adminCustomersRouter);
   router.use('/uploads', adminUploadsRouter);

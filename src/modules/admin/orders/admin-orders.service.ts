@@ -139,6 +139,7 @@ function toDetail(order: DetailedOrder) {
     subtotalPaise: order.subtotalPaise,
     deliveryChargePaise: order.deliveryChargePaise,
     discountPaise: order.discountPaise,
+    couponCode: order.couponCode,
     grandTotalPaise: order.grandTotalPaise,
     paymentMethod: order.paymentMethod,
     paymentStatus: order.paymentStatus,

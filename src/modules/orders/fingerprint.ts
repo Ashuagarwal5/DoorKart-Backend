@@ -22,6 +22,12 @@ function byProductId(a: [string, number], b: [string, number]): number {
  * clientRequestId itself, which is what the fingerprint is checked against.
  */
 export function createRequestFingerprint(input: CreateOrderInput): string {
+  const purchase = purchaseFingerprint(input);
+  // The coupon is part of what was asked for. Without one the fingerprint is exactly what it always was.
+  return input.couponCode === undefined ? purchase : createHash('sha256').update(JSON.stringify(['v4-coupon', purchase, input.couponCode])).digest('hex');
+}
+
+function purchaseFingerprint(input: CreateOrderInput): string {
   const { customer, address } = input;
 
   // Requests using the Phase C address (no area picked, a state, instructions or a pin) hash all of it. Requests in
