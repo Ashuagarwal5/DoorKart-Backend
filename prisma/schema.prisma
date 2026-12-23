@@ -148,6 +148,7 @@ model Product {
   inventoryTransactions InventoryTransaction[]
 
   reviews Review[]
+  wishlistItems WishlistItem[]
 
   @@index([categoryId])
   @@index([brand])
@@ -761,6 +762,7 @@ model Account {
   orders   Order[]
   addresses AccountAddress[]
   reviews Review[]
+  wishlistItems WishlistItem[]
   deviceRegistrations DeviceRegistration[]
   notifications       Notification[]
   returnRequests      ReturnCase[]
@@ -879,6 +881,21 @@ model Review {
   @@index([accountId, createdAt, id])
   @@index([status, createdAt, id])
   @@index([purchaseItemId])
+}
+
+/// A product a customer saved to their account (heart).
+model WishlistItem {
+  id        String   @id @default(cuid())
+  accountId String
+  productId String
+  createdAt DateTime @default(now())
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, productId])
+  @@index([accountId, createdAt, id])
+  @@index([productId])
 }
 
 model PackVariant {
