@@ -209,6 +209,18 @@ describe('pickups', () => {
     expect(row).toMatchObject({ pickedUpByName: 'Ravi', refundPaidByName: 'Ravi', payoutReference: 'DOOR-41' });
   });
 
+  it('says plainly when the receipt number is already used, and records nothing', async () => {
+    const first = await ravisPickup('AT_PICKUP');
+    const second = await ravisPickup('AT_PICKUP');
+    const pickUp = (id: string, receiptNumber: string) => ravi.agent.post(`${me}/pickups/${id}/picked-up`).send({ requestId: randomUUID(), receiptNumber });
+    expect((await pickUp(first.id, 'door-50')).status).toBe(200);
+    const reused = await pickUp(second.id, 'DOOR-50');
+    expect(reused.status).toBe(409);
+    expect(reused.body.error.message).toBe('This receipt number is already used for another refund.');
+    expect(await prisma.riderCashEntry.count({ where: { type: 'REFUND_PAID' } })).toBe(1);
+    expect((await pickUp(second.id, 'door-51')).status).toBe(200);
+  });
+
   it('missed needs a reason, goes back to the shop to reschedule, and is only for the assigned rider', async () => {
     const { id } = await ravisPickup('AFTER_INSPECTION');
     expect((await sunil.agent.post(`${me}/pickups/${id}/missed`).send({ requestId: randomUUID(), reason: 'Not mine at all' })).status).toBe(404);

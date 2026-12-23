@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Prisma, ReturnCaseKind, ReturnCustomerReason } from '../../generated/prisma/client.js';
 import { conflict, notFound, unprocessable } from '../../lib/errors.js';
 import type { TransactionClient } from '../../lib/prisma.js';
+import { isUniqueViolation } from '../../lib/prisma-errors.js';
 import { emitReturnEvents } from '../notifications/emitters.js';
 import { EVENT_KEYS } from '../notifications/events.js';
 
@@ -73,7 +74,9 @@ export async function recordReturnEvent(tx: TransactionClient, entry: {
 }
 
 export function translateConflict(error: unknown): never {
-  if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') throw fail('This request, open case or payout reference already exists. Refresh before retrying.');
+  // Shown to riders at the customer's door as well as to staff, so it says exactly what is wrong.
+  if (isUniqueViolation(error, 'payoutReference')) throw fail('This receipt number is already used for another refund.');
+  if (error && typeof error === 'object' && 'code' in error && error.code === 'P2002') throw fail('This request or open case already exists. Refresh before retrying.');
   throw error;
 }
 

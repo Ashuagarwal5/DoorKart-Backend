@@ -151,7 +151,9 @@ describe('refund limits, retries and cash reconciliation', () => {
     const a = await approved(first.id); const b = await approved(other.id);
     expect((await action(a,{ action:'PAY_REFUND' })).status).toBe(400);
     await action(a,{ action:'PAY_REFUND',payoutReference:'RECEIPT-ONE' });
-    expect((await action(b,{ action:'PAY_REFUND',payoutReference:'receipt-one' })).status).toBe(409);
+    const reused = await action(b,{ action:'PAY_REFUND',payoutReference:'receipt-one' });
+    expect(reused.status).toBe(409);
+    expect(reused.body.error.message).toBe('This receipt number is already used for another refund.');
     expect(await prisma.returnCase.findUniqueOrThrow({ where:{id:b} })).toMatchObject({ status:'APPROVED',refundPaidAt:null });
     expect(await prisma.returnCaseEvent.count({ where:{caseId:b,action:'PAY_REFUND'} })).toBe(0);
   });
