@@ -57,13 +57,26 @@ async function purchase(tx: TransactionClient, productId: string, accountId: str
 }
 const deliveredFilter = (policy: Policy): Prisma.ReviewWhereInput => ({ origin: 'CUSTOMER', accountId: { not: null }, purchaseItem: { is: { order: { accountId: { not: null }, orderStatus: 'DELIVERED', deliveredAt: { not: null }, ...(policy.requireCollectedPayment ? { paymentStatus: 'COLLECTED' } : {}) } } } });
 
+/** Reviews the public may see and that count toward a rating: the one rule for the product page and product lists. */
+const publicWhere = (policy: Policy): Prisma.ReviewWhereInput => ({ status: 'PUBLISHED', deletedAt: null,
+  ...(policy.verifiedOnly ? { OR: [{ origin: { in: ['ADMIN_ENTERED', 'IMPORTED'] } }, deliveredFilter(policy)] } : {}) });
+
+export type ProductRating = { average: number; count: number };
+
+/** Average and count for the products of one list, in one query. Products without a visible review are not in the map. */
+export async function productRatings(productIds: string[]): Promise<Map<string, ProductRating>> {
+  const policy = await reviewPolicy();
+  if (!policy.enabled || !productIds.length) return new Map();
+  const rows = await prisma.review.groupBy({ by: ['productId'], where: { ...publicWhere(policy), productId: { in: productIds } }, _avg: { rating: true }, _count: { _all: true } });
+  return new Map(rows.map((row) => [row.productId, { average: Math.round((row._avg.rating ?? 0) * 100) / 100, count: row._count._all }]));
+}
+
 export async function publicReviews(productId: string, query: PublicQuery) {
   await productExists(productId);
   const policy = await reviewPolicy();
   const zero = { average: 0, count: 0, distribution: [5, 4, 3, 2, 1].map((rating) => ({ rating, count: 0 })), originCounts: { CUSTOMER: 0, ADMIN_ENTERED: 0, IMPORTED: 0 } };
   if (!policy.enabled) return { enabled: false, summary: zero, ...pageResult([], 0, query) };
-  const where: Prisma.ReviewWhereInput = { productId, status: 'PUBLISHED', deletedAt: null,
-    ...(policy.verifiedOnly ? { OR: [{ origin: { in: ['ADMIN_ENTERED', 'IMPORTED'] } }, deliveredFilter(policy)] } : {}) };
+  const where: Prisma.ReviewWhereInput = { ...publicWhere(policy), productId };
   const orderBy: Prisma.ReviewOrderByWithRelationInput[] = query.sort === 'recent'
     ? [{ createdAt: 'desc' }, { id: 'desc' }] : [{ rating: query.sort === 'highest' ? 'desc' : 'asc' }, { createdAt: 'desc' }, { id: 'desc' }];
   return prisma.$transaction(async (tx) => {

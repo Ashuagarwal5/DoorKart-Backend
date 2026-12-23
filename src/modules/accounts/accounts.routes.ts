@@ -19,6 +19,7 @@ import { type AccountProfile, readBearerToken, hashToken, toProfile } from './ac
 import { accountAddressesRouter } from './account-addresses.routes.js';
 import { emitAccountDetailsChanged } from '../notifications/emitters.js';
 import { accountReviewsRouter } from '../reviews/reviews.routes.js';
+import { accountWishlistRouter } from '../wishlist/wishlist.routes.js';
 import { lockAccountEmail } from './account-lock.js';
 import { accountEmailSchema, accountMobileSchema, registrationBodySchema } from './accounts.schemas.js';
 import { linkGoogleAccount, signInWithGoogle } from './google.service.js';
@@ -110,6 +111,7 @@ accountRouter.use(requireAccount);
 accountRouter.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 accountRouter.use('/addresses', accountAddressesRouter);
 accountRouter.use('/reviews', accountReviewsRouter);
+accountRouter.use('/wishlist', accountWishlistRouter);
 accountRouter.use('/devices', accountDevicesRouter);
 accountRouter.use('/notifications', accountNotificationsRouter);
 

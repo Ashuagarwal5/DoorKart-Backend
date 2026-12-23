@@ -63,6 +63,7 @@ import {
   riderHistoryQuery,
 } from '../modules/admin/riders/riders.schemas.js';
 import { paginationQuery } from '../lib/pagination.js';
+import { mergeBody } from '../modules/wishlist/wishlist.service.js';
 
 type Json = Record<string, unknown>;
 
@@ -251,11 +252,15 @@ const exampleProduct = {
   inStock: true,
   policy: { delivery: { mode: 'DEFAULT', chargePaise: null }, returnable: true, returnDays: 7 },
   isBackorder: false,
+  rating: { average: 4.5, count: 12 },
   variants: [],
   comboComponents: [],
   category: { id: CATEGORY_ID, name: 'Stationery', slug: 'stationery', parent: null },
   images: [{ url: '/uploads/7f3c1a9e-2b4d-4e6f-8a1c-5d9e0b3f7a21.jpg', altText: 'Notebook cover', mediaType: 'IMAGE' }],
 };
+
+const wishlistSchema = { type: 'object', properties: { productIds: { type: 'array', items: { type: 'string' } }, limit: { type: 'integer' } } };
+const exampleWishlist = { productIds: [PRODUCT_ID], limit: 100 };
 
 const exampleDeliveryAddress = {
   addressLine1: '12, Gandhi Nagar',
@@ -497,6 +502,7 @@ const schemas: Record<string, Json> = {
         },
       },
       isBackorder: { type: 'boolean' },
+      rating: { type: ['object', 'null'], description: 'Average of the reviews shown on the product page; null when there are none or reviews are switched off.', properties: { average: { type: 'number' }, count: { type: 'integer' } } },
       variants: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Pack sizes, if the product has any.' },
       comboComponents: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Contents, for COMBO products.' },
       category: { type: 'object', additionalProperties: true },
@@ -1045,6 +1051,25 @@ const paths: Record<string, Record<string, Json>> = {
       parameters: [idParam('Address', exampleSavedAddress.id)],
       data: { type: 'array', items: ref('SavedAddress') }, example: [exampleSavedAddress],
       errors: [401, [404, 'ADDRESS_NOT_FOUND', 'This address does not exist.']],
+    }),
+  },
+  '/account/wishlist': {
+    get: operation({ tag: 'Account', summary: 'My saved products, newest first', security: 'account', description: 'Ids only: ask GET /products?ids= for today\'s price and stock (50 at a time). Products the shop has switched off are left out.', data: wishlistSchema, example: exampleWishlist, errors: [401] }),
+  },
+  '/account/wishlist/{productId}': {
+    put: operation({
+      tag: 'Account', summary: 'Save a product', security: 'account', description: 'Saving it again is not an error. At most 100 products.',
+      parameters: [{ ...idParam('Product', PRODUCT_ID), name: 'productId' }], data: wishlistSchema, example: exampleWishlist,
+      errors: [401, [404, 'PRODUCT_NOT_FOUND', 'This product is not available.'], [409, 'WISHLIST_FULL', 'Your wishlist can hold 100 products. Remove one to save another.']],
+    }),
+    delete: operation({ tag: 'Account', summary: 'Remove a saved product', security: 'account', parameters: [{ ...idParam('Product', PRODUCT_ID), name: 'productId' }], data: wishlistSchema, example: { productIds: [], limit: 100 }, errors: [401] }),
+  },
+  '/account/wishlist/merge': {
+    post: operation({
+      tag: 'Account', summary: 'Add what was saved on this device, after signing in', security: 'account',
+      description: 'Unknown products and anything over the limit are skipped. Returns the whole list.',
+      body: jsonBody('POST /account/wishlist/merge', mergeBody, { device: { summary: 'Newest first', value: { productIds: [PRODUCT_ID] } } }),
+      data: wishlistSchema, example: exampleWishlist, errors: [400, 401],
     }),
   },
   '/account/orders': {
