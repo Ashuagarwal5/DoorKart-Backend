@@ -99,10 +99,11 @@ describe('reading the server\'s answer', () => {
 });
 
 describe('the version check', () => {
-  it('is read-only below version 2, and for a server that sends no version', () => {
-    expect(supportsActions(apiVersionOf({ version: 2 }))).toBe(true);
+  it('is read-only below version 3, and for a server that sends no version', () => {
     expect(supportsActions(apiVersionOf({ version: 3 }))).toBe(true);
-    for (const api of [{ version: 1 }, { version: '2' }, {}, null, undefined]) expect(supportsActions(apiVersionOf(api))).toBe(false);
+    // Later versions add things; they never take away what this app uses.
+    expect(supportsActions(apiVersionOf({ version: 4 }))).toBe(true);
+    for (const api of [{ version: 1 }, { version: 2 }, { version: '3' }, {}, null, undefined]) expect(supportsActions(apiVersionOf(api))).toBe(false);
   });
 });
 

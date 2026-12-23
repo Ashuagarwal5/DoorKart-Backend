@@ -162,6 +162,19 @@ no row it counts. So:
 - **On the phone:** the app never sends on its own a reminder that was not sent, or an operation waiting under
   "Needs the shop" (plan sections 4.2 and 4.4). The server rule above guarantees it, whatever the phone does.
 
+## How the app uses this (`App/DoorKartRider/src/features/operations`)
+
+- **Saves an update first, then sends it,** and repeats the identical request until there is a definite answer: about
+  2 s, 10 s, 30 s, 2 min and 5 min after the first try, then only when the rider asks, returns to the app or gets
+  signal back. Those checks use the lookup first.
+- **Only a 4xx in the API's own error format is a no.** A 5xx, 401, 403, 429, an unknown address or no answer leaves
+  the update waiting.
+- **After an answer** the app shows the task from it (status, new attempt key, cash in hand) until `/today` is loaded
+  again.
+- **Reports** only updates with cash that were refused, and only when the rider taps "Send to the shop".
+- Its storage, sender and parsers are tested in `tests/rider-app-storage.test.ts`, `rider-app-operations.test.ts` and,
+  against this API, `rider-app-actions.test.ts`.
+
 ## The rider's history: `GET /history`
 
 - **Query:**
