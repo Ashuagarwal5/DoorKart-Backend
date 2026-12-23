@@ -149,6 +149,7 @@ model Product {
 
   reviews Review[]
   wishlistItems WishlistItem[]
+  stockAlerts StockAlert[]
 
   @@index([categoryId])
   @@index([brand])
@@ -769,6 +770,7 @@ model Account {
   addresses AccountAddress[]
   reviews Review[]
   wishlistItems WishlistItem[]
+  stockAlerts StockAlert[]
   deviceRegistrations DeviceRegistration[]
   notifications       Notification[]
   returnRequests      ReturnCase[]
@@ -902,6 +904,40 @@ model WishlistItem {
   @@unique([accountId, productId])
   @@index([accountId, createdAt, id])
   @@index([productId])
+}
+
+/// How the email of a back-in-stock request went. The inbox message does not depend on it.
+enum StockAlertEmailStatus {
+  PENDING
+  SENT
+  SKIPPED
+  FAILED
+}
+
+/// "Tell me when it's back": one row per customer and product. Asking again after a message reuses the row.
+model StockAlert {
+  id            String                 @id @default(cuid())
+  accountId     String
+  productId     String
+  createdAt     DateTime               @default(now())
+  /// Since when the product can be ordered again; null while it cannot.
+  readySince    DateTime?
+  /// When the customer was told; null while waiting.
+  notifiedAt    DateTime?
+  emailStatus   StockAlertEmailStatus?
+  emailAttempts Int                    @default(0)
+  emailNextAt   DateTime?
+  /// The last try, which counts towards the day's email limit.
+  emailTriedAt  DateTime?
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, productId])
+  @@index([productId, notifiedAt])
+  @@index([notifiedAt, readySince])
+  @@index([emailStatus, emailNextAt])
+  @@index([emailTriedAt])
 }
 
 enum CouponType {

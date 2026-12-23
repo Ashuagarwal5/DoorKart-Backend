@@ -281,8 +281,8 @@ export const listProductsQuerySchema = z.object({
   /** Selling price range in paise (the regular price, not a sale price). */
   minPrice: z.coerce.number().int().min(0).max(100_000_000).optional(),
   maxPrice: z.coerce.number().int().min(0).max(100_000_000).optional(),
-  /** Newest first when omitted. The stock sorts use units on hand; "available_asc" puts the emptiest shelves first. */
-  sort: z.enum(['newest', 'oldest', 'name_asc', 'name_desc', 'price_asc', 'price_desc', 'stock_asc', 'stock_desc', 'available_asc']).optional(),
+  /** Newest first when omitted. The stock sorts use units on hand; "available_asc" puts the emptiest shelves first, "waiting_desc" the products most customers wait for. */
+  sort: z.enum(['newest', 'oldest', 'name_asc', 'name_desc', 'price_asc', 'price_desc', 'stock_asc', 'stock_desc', 'available_asc', 'waiting_desc']).optional(),
 });
 
 export type ListProductsQuery = z.infer<typeof listProductsQuerySchema>;

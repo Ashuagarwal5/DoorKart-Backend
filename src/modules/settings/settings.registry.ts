@@ -130,6 +130,14 @@ export const SETTING_DEFINITIONS: SettingDefinition[] = [
     type: 'text',
   },
   {
+    key: 'shop.websiteUrl',
+    group: 'shop',
+    label: 'Website address',
+    description: 'Used for the link in back-in-stock emails. Without it they are sent without a link.',
+    placeholder: 'https://yourshop.com',
+    type: 'text',
+  },
+  {
     key: 'shop.privacyPolicyUrl',
     group: 'shop',
     label: 'Privacy policy web address',

@@ -35,6 +35,7 @@ export const EVENT_KEYS = {
   REVIEW_REJECTED: 'REVIEW_REJECTED',
   REVIEW_HIDDEN: 'REVIEW_HIDDEN',
   REVIEW_RESTORED: 'REVIEW_RESTORED',
+  PRODUCT_BACK_IN_STOCK: 'PRODUCT_BACK_IN_STOCK',
 } as const;
 
 export type EventKey = (typeof EVENT_KEYS)[keyof typeof EVENT_KEYS];
@@ -43,7 +44,7 @@ export type EventDefinition = {
   key: EventKey;
   name: string;
   description: string;
-  group: 'Orders' | 'Payments' | 'Returns' | 'Account' | 'Reviews';
+  group: 'Orders' | 'Payments' | 'Returns' | 'Account' | 'Reviews' | 'Products';
   /** Variable groups a template for this event may use. */
   variableGroups: readonly VariableGroup[];
   defaultTarget: TargetScreen;
@@ -81,6 +82,7 @@ export const EVENT_DEFINITIONS: readonly EventDefinition[] = [
   { key: EVENT_KEYS.REVIEW_REJECTED, name: 'Review rejected', group: 'Reviews', description: 'A customer review was rejected by the shop.', variableGroups: ['customer', 'product', 'review', 'store'], defaultTarget: 'MY_REVIEWS', recipient: 'review.account' },
   { key: EVENT_KEYS.REVIEW_HIDDEN, name: 'Review hidden', group: 'Reviews', description: 'The shop took a published review off the product page.', variableGroups: ['customer', 'product', 'review', 'store'], defaultTarget: 'MY_REVIEWS', recipient: 'review.account' },
   { key: EVENT_KEYS.REVIEW_RESTORED, name: 'Review restored', group: 'Reviews', description: 'The shop put a hidden review back on the product page.', variableGroups: ['customer', 'product', 'review', 'store'], defaultTarget: 'PRODUCT', recipient: 'review.account' },
+  { key: EVENT_KEYS.PRODUCT_BACK_IN_STOCK, name: 'Back in stock', group: 'Products', description: 'A sold-out product the customer asked about can be ordered again. Also sent by email, with the same text. While this is off, customers cannot ask, and earlier requests wait.', variableGroups: ['customer', 'product', 'store'], defaultTarget: 'PRODUCT', recipient: 'account' },
 ];
 
 const BY_KEY = new Map<string, EventDefinition>(EVENT_DEFINITIONS.map((event) => [event.key, event]));
