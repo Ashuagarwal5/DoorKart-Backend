@@ -475,6 +475,8 @@ describe('shop details', () => {
       privacyPolicyUrl: null,
       termsUrl: null,
       location: null,
+      // No back-in-stock message is written in the empty test shop.
+      stockAlerts: false,
     });
 
     const saved = await admin.patch(SETTINGS).send({

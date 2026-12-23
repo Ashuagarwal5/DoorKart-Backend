@@ -4,6 +4,7 @@ import { prisma } from './lib/prisma.js';
 import { startNotificationWorker, stopNotificationWorker } from './modules/notifications/dispatcher.js';
 import { startSecurityMaintenance, stopSecurityMaintenance } from './modules/security/maintenance.js';
 import { startAutoCancel, stopAutoCancel } from './modules/orders/auto-cancel.js';
+import { startStockAlerts, stopStockAlerts } from './modules/stock-alerts/stock-alert-worker.js';
 import { describeError } from './lib/safe-log.js';
 
 console.log(`[config] ${describeEnvironment()}`);
@@ -27,6 +28,8 @@ startNotificationWorker();
 startSecurityMaintenance();
 // Cancels unconfirmed orders after the time set in Settings; safe with several instances.
 startAutoCancel();
+// Tells customers that a product they asked about is back; safe with several instances.
+startStockAlerts();
 
 server.on('error', (error) => {
   console.error(`The API server could not start: ${describeError(error)}`);
@@ -46,6 +49,7 @@ function shutdown(signal: string): void {
   stopNotificationWorker();
   stopSecurityMaintenance();
   stopAutoCancel();
+  stopStockAlerts();
 
   server.close(async () => {
     await prisma.$disconnect();
