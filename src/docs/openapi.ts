@@ -64,6 +64,7 @@ import {
 } from '../modules/admin/riders/riders.schemas.js';
 import { paginationQuery } from '../lib/pagination.js';
 import { mergeBody } from '../modules/wishlist/wishlist.service.js';
+import { HOME_SECTIONS, saveHomePageBodySchema } from '../modules/home-page/home-page.schemas.js';
 
 type Json = Record<string, unknown>;
 
@@ -259,6 +260,19 @@ const exampleProduct = {
   images: [{ url: '/uploads/7f3c1a9e-2b4d-4e6f-8a1c-5d9e0b3f7a21.jpg', altText: 'Notebook cover', mediaType: 'IMAGE' }],
 };
 
+const exampleHomeSections = HOME_SECTIONS.map((key) => ({ key, visible: true }));
+const exampleHomeContent = {
+  banner: {
+    heading: 'Rakhi gifts are here', text: 'Pay in cash when your order arrives.',
+    primaryButton: { label: 'Shop rakhi gifts', target: 'CATEGORY', categoryId: CATEGORY_ID },
+    secondaryButton: { label: 'See everything', target: 'SHOP', categoryId: null },
+    image: null,
+  },
+  collections: { title: 'Shop by occasion', text: '', items: [{ categoryId: CATEGORY_ID, title: 'Rakhi', text: 'For brothers and sisters.', imageUrl: null }] },
+  rows: [{ categoryId: CATEGORY_ID, title: 'Gift corner', text: '' }],
+  sections: exampleHomeSections,
+};
+const exampleAdminHomePage = { version: 1, content: exampleHomeContent, standard: exampleHomeContent, updatedAt: '2026-12-23T09:00:00.000Z', updatedBy: 'Asha' };
 const wishlistSchema = { type: 'object', properties: { productIds: { type: 'array', items: { type: 'string' } }, limit: { type: 'integer' } } };
 const exampleWishlist = { productIds: [PRODUCT_ID], limit: 100 };
 
@@ -879,6 +893,23 @@ const paths: Record<string, Record<string, Json>> = {
       description: 'The shop\'s public contact details, edited in the admin panel under Settings. `location` is the shop\'s map point (null until set): the app opens its map pin picker there.',
       data: { type: 'object', additionalProperties: true },
       example: { name: 'DoorKart', phone: '+919876543210', email: 'support@doorkart.in', address: '12, Gandhi Nagar, Pune', location: { latitude: 18.516726, longitude: 73.856255 } },
+      errors: [429],
+    }),
+  },
+  '/home-page': {
+    get: operation({
+      tag: 'Catalog', summary: 'The website\'s home page', security: 'none',
+      description: 'What the shop chose under Website home page in the admin panel. `content: null` means nothing was chosen: show the standard page. Categories are given by slug, and anything pointing at a switched-off category is left out.',
+      data: { type: 'object', additionalProperties: true },
+      example: {
+        content: {
+          banner: { heading: 'Rakhi gifts are here', text: 'Pay in cash when your order arrives.', primaryButton: { label: 'Shop rakhi gifts', target: 'CATEGORY', categorySlug: 'rakhi' }, secondaryButton: null, image: null },
+          collections: { title: 'Shop by occasion', text: '', items: [{ categorySlug: 'rakhi', title: 'Rakhi', text: 'For brothers and sisters.', imageUrl: null }] },
+          rows: [{ categorySlug: 'gift-items', title: 'Gift corner', text: '' }],
+          sections: exampleHomeSections,
+        },
+        updatedAt: '2026-12-23T09:00:00.000Z',
+      },
       errors: [429],
     }),
   },
@@ -1529,6 +1560,25 @@ const paths: Record<string, Record<string, Json>> = {
         deactivate: { summary: 'Hide the category', value: { isActive: false } },
       }),
       data: ref('AdminCategory'), example: exampleAdminCategory, errors: [400, 401, 404, 409],
+    }),
+  },
+
+  // ------------------------------------------------------------ Admin: website home page
+  '/admin/home-page': {
+    get: operation({
+      tag: 'Admin: Categories', summary: 'The website\'s home page, for editing', security: 'admin',
+      description: '`content` is what is saved (null: nothing yet), `standard` the website\'s standard page to start from, `version` goes back with the save.',
+      data: { type: 'object', additionalProperties: true }, example: exampleAdminHomePage, errors: [401, 403],
+    }),
+    put: operation({
+      tag: 'Admin: Categories', summary: 'Save the website\'s home page', security: 'admin',
+      description: 'The whole page at once. `content: null` puts the standard page back. Pictures must be uploaded first (POST /admin/uploads).',
+      body: jsonBody('PUT /admin/home-page', saveHomePageBodySchema, {
+        save: { summary: 'Save', value: { version: 0, content: exampleHomeContent } },
+        standard: { summary: 'Standard page again', value: { version: 1, content: null } },
+      }),
+      data: { type: 'object', additionalProperties: true }, example: exampleAdminHomePage,
+      errors: [400, 401, 403, [409, 'HOME_PAGE_CHANGED', 'Someone else changed the home page while you were editing. Reload to see their version.']],
     }),
   },
 

@@ -898,6 +898,16 @@ model WishlistItem {
   @@index([productId])
 }
 
+/// What the shop chose for the website's home page. One row (id "home"); no content means the standard page.
+model HomePage {
+  id               String   @id
+  content          Json?
+  // Goes up with every save, so an editor opened before someone else's save cannot overwrite it.
+  version          Int      @default(1)
+  updatedAt        DateTime @updatedAt
+  updatedByAdminId String?
+}
+
 model PackVariant {
   id String @id @default(cuid())
   productId String

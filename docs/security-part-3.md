@@ -37,7 +37,7 @@
   with the reason in the order history.
 
 **Public request limits (backend)**
-- Catalogue (categories, brands, products, product reviews, shop, delivery areas): 300 requests a minute per
+- Catalogue (categories, brands, products, product reviews, shop, website home page, delivery areas): 300 requests a minute per
   address, counted **in each server's memory** (`CATALOG_RATE_LIMIT_PER_MINUTE`, 0 switches it off).
 - Tracking links (`GET /orders/:orderNumber`, `POST /orders/:orderNumber/cancel`): 30 **failed** lookups per
   15 minutes per address, counted in PostgreSQL like the sign-in limits (shared by servers, kept across
