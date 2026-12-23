@@ -5,6 +5,7 @@ import { cancelledBy } from '../../lib/order-cancel.js';
 import { calculateDeliveryBreakdown, calculateOrderTotals } from '../../lib/pricing.js';
 import { openBoxEnabled, readSettings, returnPolicy } from '../settings/settings.service.js';
 import type { GeoPoint } from '../../lib/geo.js';
+import { checkCoupon, takeCoupon, type CouponProblem } from '../coupons/coupons.service.js';
 import { pinOf, resolveDeliveryArea, shopLocation } from '../delivery/serviceability.js';
 import { pageArgs, pageResult, type PageParams } from '../../lib/pagination.js';
 import { prisma, type TransactionClient } from '../../lib/prisma.js';
@@ -69,6 +70,7 @@ function toPublicOrder(order: OrderWithRelations) {
     subtotalPaise: order.subtotalPaise,
     deliveryChargePaise: order.deliveryChargePaise,
     discountPaise: order.discountPaise,
+    couponCode: order.couponCode,
     grandTotalPaise: order.grandTotalPaise,
     statusHistory: order.statusHistory.map((entry) => ({
       status: entry.status,
@@ -206,8 +208,9 @@ async function placeOrder(
   }
   const orderItems = offers.map(({ components, ...item }) => ({ ...item, components: { create: components } }));
 
-  const totals = calculateOrderTotals(orderItems, area);
+  let totals = calculateOrderTotals(orderItems, area);
 
+  // The area's minimum is about the items, before any coupon.
   if (area.minimumOrderPaise !== null && totals.subtotalPaise < area.minimumOrderPaise) {
     throw unprocessable(
       'MINIMUM_ORDER_NOT_MET',
@@ -219,6 +222,11 @@ async function placeOrder(
       }
     );
   }
+
+  const coupon = input.couponCode === undefined
+    ? null
+    : await takeCoupon(tx, { code: input.couponCode, subtotalPaise: totals.subtotalPaise, accountId, mobile: input.customer.mobile, now });
+  if (coupon) totals = calculateOrderTotals(orderItems, area, coupon.discountPaise);
 
   if (input.expectedTotalPaise !== undefined && input.expectedTotalPaise !== totals.grandTotalPaise) {
     throw conflict('PRICE_CHANGED', 'Prices or delivery charges changed. Check the new total and place the order again.', {
@@ -266,6 +274,8 @@ async function placeOrder(
       pinPincodeMismatch: input.address.latitude !== undefined && input.address.pinPincode !== undefined && input.address.pinPincode !== input.address.pincode,
       deliveryAreaId: area.id,
       ...totals,
+      couponId: coupon?.id ?? null,
+      couponCode: coupon?.code ?? null,
       paymentMethod: input.paymentMethod,
       // COD is collected at the door, so a new order is never marked as paid.
       paymentStatus: 'PENDING',
@@ -362,10 +372,11 @@ export async function createOrder(
 /**
  * What the cart would cost if ordered now, worked out exactly as placing the order would: the same area and pincode
  * checks, prices, minimum quantities, stock and delivery charge, with nothing reserved or written. A rule the order
- * would break gives the same error placing it would; only the area's minimum order is reported instead, so the
- * checkout can say how much more to add.
+ * would break gives the same error placing it would; only the area's minimum order and a coupon that cannot be used
+ * are reported instead (the price is then without the coupon), so the checkout can say what to do.
+ * `accountId` is needed for a coupon only.
  */
-export async function quoteOrder(input: QuoteInput) {
+export async function quoteOrder(input: QuoteInput, accountId: string | null = null) {
   const context = await currentOrderContext();
   const terms = { ...context.terms, lock: false };
   return prisma.$transaction(async (tx) => {
@@ -381,7 +392,18 @@ export async function quoteOrder(input: QuoteInput) {
         throw await reservationFailure(tx, line.productId, line.quantity);
       }
     }
-    const totals = calculateOrderTotals(offers, area);
+    let totals = calculateOrderTotals(offers, area);
+    let coupon: { code: string; applied: boolean; discountPaise: number; problem: CouponProblem | null } | null = null;
+    if (input.couponCode !== undefined) {
+      if (!accountId) throw unauthenticated();
+      const result = await checkCoupon(tx, { code: input.couponCode, subtotalPaise: totals.subtotalPaise, accountId, now: new Date(), lock: false });
+      if ('reason' in result) {
+        coupon = { code: input.couponCode, applied: false, discountPaise: 0, problem: result };
+      } else {
+        coupon = { code: result.code, applied: true, discountPaise: result.discountPaise, problem: null };
+        totals = calculateOrderTotals(offers, area, result.discountPaise);
+      }
+    }
     const delivery = calculateDeliveryBreakdown(totals.subtotalPaise, area, offers);
     const shortfall = area.minimumOrderPaise !== null ? Math.max(area.minimumOrderPaise - totals.subtotalPaise, 0) : 0;
     return {
@@ -403,6 +425,7 @@ export async function quoteOrder(input: QuoteInput) {
           .filter((offer) => offer.deliveryChargeMode === 'CUSTOM')
           .map((offer) => ({ productId: offer.productId, productName: offer.productName, chargePaise: offer.deliveryChargePaise })),
       },
+      coupon,
       minimumOrderPaise: area.minimumOrderPaise,
       minimumOrderShortfallPaise: shortfall,
       deliveryArea: { id: area.id, name: area.name },

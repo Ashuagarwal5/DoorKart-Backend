@@ -284,8 +284,12 @@ model Order {
 
   subtotalPaise       Int
   deliveryChargePaise Int
+  // What the coupon took off the items; 0 without one.
   discountPaise       Int @default(0)
   grandTotalPaise     Int
+  // The coupon used, and its code as it was then. A coupon's uses are its orders that are not cancelled.
+  couponId            String?
+  couponCode          String?
 
   paymentMethod PaymentMethod
   paymentStatus PaymentStatus @default(PENDING)
@@ -320,8 +324,10 @@ model Order {
   riderCashEntries      RiderCashEntry[]
   returnCases           ReturnCase[]
   inventoryTransactions InventoryTransaction[]
+  coupon                Coupon?                @relation(fields: [couponId], references: [id], onDelete: Restrict)
 
   @@index([customerId])
+  @@index([couponId])
   @@index([riderId, orderStatus])
   @@index([accountId, createdAt, id])
   @@index([orderStatus, createdAt])
@@ -896,6 +902,39 @@ model WishlistItem {
   @@unique([accountId, productId])
   @@index([accountId, createdAt, id])
   @@index([productId])
+}
+
+enum CouponType {
+  AMOUNT
+  PERCENT
+}
+
+// A code that takes money off an order's items (admin: Coupons). Only orders say how often it was used.
+model Coupon {
+  id                String     @id @default(cuid())
+  // Capital letters, digits and dashes.
+  code              String     @unique
+  type              CouponType
+  // AMOUNT: the discount. PERCENT: the percentage and the most it may take off. A database check keeps them apart.
+  amountPaise       Int?
+  percent           Int?
+  maxDiscountPaise  Int?
+  minimumOrderPaise Int        @default(0)
+  // From the start of the first shop day to the end of the last one (endsAt itself is already too late).
+  startsAt          DateTime
+  endsAt            DateTime
+  maxUses           Int
+  usesPerCustomer   Int        @default(1)
+  firstOrderOnly    Boolean    @default(false)
+  // Offered to every customer at checkout; otherwise only people who know the code can use it.
+  isPublic          Boolean    @default(true)
+  isActive          Boolean    @default(true)
+  createdByAdminId  String?
+  updatedByAdminId  String?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  orders Order[]
 }
 
 /// What the shop chose for the website's home page. One row (id "home"); no content means the standard page.

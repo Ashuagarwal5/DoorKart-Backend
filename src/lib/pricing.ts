@@ -97,11 +97,14 @@ export function calculateDeliveryCharge(subtotalPaise: number, rule: DeliveryRul
   return isFree ? 0 : assertPaise(rule.deliveryChargePaise, 'Delivery charge');
 }
 
-export function calculateOrderTotals(lines: PricedLine[], rule: DeliveryRule): OrderTotals {
+/**
+ * `discountPaise` is what a coupon takes off the items (see modules/coupons). The delivery charge is worked out on
+ * the subtotal before it, so a coupon never takes free delivery away.
+ */
+export function calculateOrderTotals(lines: PricedLine[], rule: DeliveryRule, discountPaise = 0): OrderTotals {
   const subtotalPaise = calculateSubtotal(lines);
   const deliveryChargePaise = calculateDeliveryBreakdown(subtotalPaise, rule, lines).chargePaise;
-  // Coupons do not exist yet; the column exists so orders keep a stable shape when they do.
-  const discountPaise = 0;
+  if (assertPaise(discountPaise, 'Discount') > subtotalPaise) throw new Error('A discount cannot be more than the items cost');
 
   return {
     subtotalPaise,

@@ -64,6 +64,7 @@ import {
 } from '../modules/admin/riders/riders.schemas.js';
 import { paginationQuery } from '../lib/pagination.js';
 import { mergeBody } from '../modules/wishlist/wishlist.service.js';
+import { createCouponBodySchema, updateCouponBodySchema } from '../modules/coupons/coupons.schemas.js';
 import { HOME_SECTIONS, saveHomePageBodySchema } from '../modules/home-page/home-page.schemas.js';
 
 type Json = Record<string, unknown>;
@@ -273,6 +274,7 @@ const exampleHomeContent = {
   sections: exampleHomeSections,
 };
 const exampleAdminHomePage = { version: 1, content: exampleHomeContent, standard: exampleHomeContent, updatedAt: '2026-12-23T09:00:00.000Z', updatedBy: 'Asha' };
+const exampleCoupon = { id: 'cmcoupon0000000000000001', code: 'WELCOME50', type: 'AMOUNT', amountPaise: 5000, percent: null, maxDiscountPaise: null, minimumOrderPaise: 49900, startsOn: '2027-01-01', endsOn: '2027-01-31', maxUses: 100, usesPerCustomer: 1, firstOrderOnly: true, isPublic: true, isActive: true, status: 'ACTIVE', usedCount: 12, discountGivenPaise: 60000, salesPaise: 780000, termsLocked: true, createdAt: '2026-12-23T09:00:00.000Z', updatedAt: '2026-12-23T09:00:00.000Z' };
 const wishlistSchema = { type: 'object', properties: { productIds: { type: 'array', items: { type: 'string' } }, limit: { type: 'integer' } } };
 const exampleWishlist = { productIds: [PRODUCT_ID], limit: 100 };
 
@@ -546,7 +548,7 @@ const schemas: Record<string, Json> = {
       deliveryAreaId: nullableStr(),
       items: { type: 'array', items: ref('OrderItem') },
       subtotalPaise: money('Subtotal'), deliveryChargePaise: money('Delivery charge'),
-      discountPaise: money('Discount'), grandTotalPaise: money('Grand total'),
+      discountPaise: money('Discount'), couponCode: nullableStr({ description: 'The coupon used, if any.' }), grandTotalPaise: money('Grand total'),
       statusHistory: { type: 'array', items: { type: 'object', properties: { status: { type: 'string', enum: ORDER_STATUSES }, note: nullableStr(), createdAt: dateTime } } },
       createdAt: dateTime, updatedAt: dateTime, cancelledAt: { ...dateTime, type: ['string', 'null'] },
     },
@@ -1195,12 +1197,17 @@ const paths: Record<string, Record<string, Json>> = {
           summary: 'Two products for an area',
           value: { deliveryAreaId: AREA_ID, pincode: '411001', items: [{ productId: PRODUCT_ID, quantity: 2 }] },
         },
+        coupon: {
+          summary: 'With a coupon (signed-in customers)',
+          value: { deliveryAreaId: AREA_ID, pincode: '411001', items: [{ productId: PRODUCT_ID, quantity: 2 }], couponCode: 'WELCOME50' },
+        },
       }),
       data: { type: 'object', additionalProperties: true },
       example: {
         items: [{ productId: PRODUCT_ID, variantId: null, productName: 'Classmate Notebook A4 (180 pages)', quantity: 2, unitPricePaise: 10500, lineTotalPaise: 21000, deliveryChargeMode: 'DEFAULT', deliveryChargePaise: null }],
         subtotalPaise: 21000, deliveryChargePaise: 3000, discountPaise: 0, grandTotalPaise: 24000,
         delivery: { chargePaise: 3000, areaChargePaise: 3000, customChargePaise: 0, freeByThreshold: false, allItemsFree: false, amountToFreeDeliveryPaise: 29000, customItems: [] },
+        coupon: null,
         minimumOrderPaise: 10000, minimumOrderShortfallPaise: 0,
       },
       errors: [
@@ -1212,12 +1219,23 @@ const paths: Record<string, Record<string, Json>> = {
       ],
     }),
   },
+  '/checkout/coupons': {
+    get: operation({
+      tag: 'Orders', summary: 'Coupons to offer at checkout', security: 'account',
+      description: 'The running coupons the shop shows to everyone, without those used up or no longer open to this customer. A private code is never listed; it still works when typed. Apply one by sending its code as `couponCode` to **POST /checkout/quote**, then to **POST /orders**.',
+      data: { type: 'array', items: { type: 'object', additionalProperties: true } },
+      example: [{ code: 'WELCOME50', type: 'AMOUNT', amountPaise: 5000, percent: null, maxDiscountPaise: null, minimumOrderPaise: 49900, firstOrderOnly: true, endsOn: '2027-01-31' }],
+      errors: [401],
+    }),
+  },
   '/orders': {
     post: operation({
       tag: 'Orders', summary: 'Place a Cash on Delivery order', security: 'account', status: 201, okDescription: 'Order created. Contains the one-time `trackingToken`.',
       description: [
         'The server prices the order itself from the database: **never send prices, discounts, delivery charge or totals** (unknown fields are rejected with `VALIDATION_ERROR`).',
         'Stock is reserved when the order is placed and released if it is cancelled.',
+        '',
+        '`couponCode` (optional) takes a coupon off the items. If it cannot be used any more the order is refused with `409 COUPON_NOT_VALID` (`details.reason`), never placed without it.',
         '',
         '`clientRequestId` makes the call safe to retry: sending the same id and the same body again returns **200** with the original order and an `Idempotent-Replayed: true` header instead of creating a second order. The same id with a different body is `IDEMPOTENCY_CONFLICT`.',
         '',
@@ -1579,6 +1597,39 @@ const paths: Record<string, Record<string, Json>> = {
       }),
       data: { type: 'object', additionalProperties: true }, example: exampleAdminHomePage,
       errors: [400, 401, 403, [409, 'HOME_PAGE_CHANGED', 'Someone else changed the home page while you were editing. Reload to see their version.']],
+    }),
+  },
+
+  // ------------------------------------------------------------ Admin: coupons
+  '/admin/coupons': {
+    get: operation({
+      tag: 'Admin: Orders', summary: 'List coupons, newest first', security: 'admin',
+      description: 'With how often each was used (orders not cancelled), what it took off them and what those orders came to. `status`: SCHEDULED, ACTIVE, USED_UP, ENDED or OFF.',
+      data: { type: 'array', items: { type: 'object', additionalProperties: true } }, example: [exampleCoupon], errors: [401, 403],
+    }),
+    post: operation({
+      tag: 'Admin: Orders', summary: 'Create a coupon (super admin)', security: 'admin', status: 201,
+      description: 'AMOUNT needs `amountPaise`; PERCENT needs `percent` and `maxDiscountPaise`. `startsOn` and `endsOn` are shop days, both included.',
+      body: jsonBody('POST /admin/coupons', createCouponBodySchema, {
+        amount: { summary: 'Rs 50 off a first order', value: { code: 'WELCOME50', type: 'AMOUNT', amountPaise: 5000, minimumOrderPaise: 49900, startsOn: '2027-01-01', endsOn: '2027-01-31', maxUses: 100, firstOrderOnly: true } },
+        percent: { summary: '10% off, at most Rs 100', value: { code: 'HOLI10', type: 'PERCENT', percent: 10, maxDiscountPaise: 10000, minimumOrderPaise: 69900, startsOn: '2027-03-15', endsOn: '2027-03-22', maxUses: 200 } },
+      }),
+      data: { type: 'object', additionalProperties: true }, example: exampleCoupon,
+      errors: [400, 401, 403, [409, 'DUPLICATE_CODE', 'There is already a coupon with this code.']],
+    }),
+  },
+  '/admin/coupons/{id}': {
+    patch: operation({
+      tag: 'Admin: Orders', summary: 'Change or switch off a coupon (super admin)', security: 'admin', parameters: [idParam('Coupon', exampleCoupon.id)],
+      description: 'Once an order has used it, only `endsOn`, `maxUses`, `isPublic` and `isActive` can change.',
+      body: jsonBody('PATCH /admin/coupons/{id}', updateCouponBodySchema, { off: { summary: 'Switch off', value: { isActive: false } } }),
+      data: { type: 'object', additionalProperties: true }, example: exampleCoupon,
+      errors: [400, 401, 403, 404, [409, 'COUPON_IN_USE', 'Orders have used this coupon, so only its last day, total uses and visibility can change.']],
+    }),
+    delete: operation({
+      tag: 'Admin: Orders', summary: 'Delete a coupon no order used (super admin)', security: 'admin', parameters: [idParam('Coupon', exampleCoupon.id)],
+      data: { type: 'object', properties: { deleted: { type: 'boolean' } } }, example: { deleted: true },
+      errors: [401, 403, 404, [409, 'COUPON_IN_USE', 'Orders have used this coupon, so it cannot be deleted. Switch it off instead.']],
     }),
   },
 

@@ -20,6 +20,7 @@ import { publicHomePageRouter } from './modules/home-page/home-page.routes.js';
 import { docsRouter } from './docs/docs.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
+import { checkoutCouponsRouter, couponPriceCheck, DEFAULT_COUPON_GUESS_LIMIT } from './modules/coupons/coupons.routes.js';
 import { deliveryRouter } from './modules/delivery/delivery.routes.js';
 import { publicReviewsRouter } from './modules/reviews/reviews.routes.js';
 import { TRACKING_TOKEN_HEADER } from './modules/orders/orders.schemas.js';
@@ -37,6 +38,8 @@ export type AppOptions = {
   trackingRateLimit?: WindowLimit | null;
   /** New customer return requests, per account, in the database. Null switches it off. Default: 10 a day (off in tests). */
   returnRequestRateLimit?: WindowLimit | null;
+  /** Wrong coupon codes, per account, in the database. Null switches it off. Default: 15 per 15 minutes (off in tests). */
+  couponGuessLimit?: WindowLimit | null;
 };
 
 export function createApp(options: AppOptions = {}): Express {
@@ -107,6 +110,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use(API_PREFIX, catalogRouter);
   app.use(API_PREFIX, publicHomePageRouter);
   app.use(API_PREFIX, publicReviewsRouter);
+  const couponGuessLimit = options.couponGuessLimit !== undefined ? options.couponGuessLimit : env.isTest ? null : DEFAULT_COUPON_GUESS_LIMIT;
+  app.use(`${API_PREFIX}/checkout/quote`, ...couponPriceCheck(couponGuessLimit));
+  app.use(API_PREFIX, checkoutCouponsRouter);
   app.use(API_PREFIX, ordersRouter);
   app.use(API_PREFIX, deliveryRouter);
   app.use(`${API_PREFIX}/auth`, authRouter);

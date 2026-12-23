@@ -5,6 +5,7 @@ import { env } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
 import { sendSuccess } from '../../lib/http.js';
 import { getAccount, requireAccount } from '../../middleware/account-auth.js';
+import { WRONG_COUPON } from '../coupons/coupons.routes.js';
 import {
   createOrderBodySchema,
   orderNumberParamsSchema,
@@ -61,7 +62,11 @@ const quoteLimiter = rateLimit({
  * Not under /orders, so the tracking-link limit never counts it.
  */
 ordersRouter.post('/checkout/quote', quoteLimiter, async (req, res) => {
-  sendSuccess(res, await quoteOrder(quoteBodySchema.parse(req.body)));
+  const input = quoteBodySchema.parse(req.body);
+  // With a coupon code, couponPriceCheck (see app.ts) has already required a sign-in.
+  const quote = await quoteOrder(input, input.couponCode === undefined ? null : getAccount(res).id);
+  if (quote.coupon?.problem?.reason === 'UNKNOWN') res.locals[WRONG_COUPON] = true;
+  sendSuccess(res, quote);
 });
 
 ordersRouter.post('/orders', requireAccount, orderLimiter, async (req, res) => {

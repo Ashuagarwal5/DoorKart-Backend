@@ -70,8 +70,8 @@ Worked out only on the server (`src/modules/returns/refund-amounts.ts`), in inte
 purchase snapshot; the app never sends an amount and strict schemas refuse one.
 
 1. Each line is worth its line total minus its share of the order discount. The discount is split in proportion
-   to line totals; leftover paise go to the largest remainders, so the shares add up exactly. (Coupons do not
-   exist yet, so the discount is 0 today; the rule is ready for them.)
+   to line totals; leftover paise go to the largest remainders, so the shares add up exactly. (The discount
+   is what a coupon took off the items; it is 0 without one.)
 2. Units are valued cumulatively: units *[from, from + n)* of a line are worth *value(from + n) − value(from)*,
    where *value(all units)* is the line's whole net amount. However the units are split over cases, they add up
    to the line, never more.
