@@ -111,6 +111,7 @@ Base URL: `http://localhost:4000/api/v1`
 | GET    | `/categories`                  | Active categories, by display order                          |
 | GET    | `/products`                    | `page`, `limit` (max 50), `category` (slug), `featured`, `new`, `search` |
 | GET    | `/products/:identifier`        | By slug (preferred) or id                                    |
+| GET    | `/home-page`                   | What the website's home page shows; `content: null` = its standard page |
 | GET    | `/delivery-areas`              | Active areas with charges                                    |
 | POST   | `/orders`                      | Place an order                                               |
 | GET    | `/orders/:orderNumber`         | Needs the `X-Tracking-Token` header                          |
@@ -228,6 +229,7 @@ and a wrong password, an unknown email and an inactive account all get the same 
 | POST   | `/products/:id/inventory-adjustment`   | `{ quantityDelta, note }`: the only way to change stock |
 | GET/POST | `/categories`                        | List all / create                                    |
 | PATCH  | `/categories/:id`                      | Edit or deactivate                                   |
+| GET/PUT | `/home-page`                          | Read / save the website's home page: `{ version, content }`; `content: null` puts the standard page back |
 | GET/POST | `/delivery-areas`                    | List all / create                                    |
 | PATCH  | `/delivery-areas/:id`                  | Edit or deactivate                                   |
 | GET    | `/customers`, `/customers/:id`         | `search` (name/mobile), paging; order count, value, last order |

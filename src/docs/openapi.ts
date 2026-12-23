@@ -63,6 +63,8 @@ import {
   riderHistoryQuery,
 } from '../modules/admin/riders/riders.schemas.js';
 import { paginationQuery } from '../lib/pagination.js';
+import { mergeBody } from '../modules/wishlist/wishlist.service.js';
+import { HOME_SECTIONS, saveHomePageBodySchema } from '../modules/home-page/home-page.schemas.js';
 
 type Json = Record<string, unknown>;
 
@@ -251,11 +253,28 @@ const exampleProduct = {
   inStock: true,
   policy: { delivery: { mode: 'DEFAULT', chargePaise: null }, returnable: true, returnDays: 7 },
   isBackorder: false,
+  rating: { average: 4.5, count: 12 },
   variants: [],
   comboComponents: [],
   category: { id: CATEGORY_ID, name: 'Stationery', slug: 'stationery', parent: null },
   images: [{ url: '/uploads/7f3c1a9e-2b4d-4e6f-8a1c-5d9e0b3f7a21.jpg', altText: 'Notebook cover', mediaType: 'IMAGE' }],
 };
+
+const exampleHomeSections = HOME_SECTIONS.map((key) => ({ key, visible: true }));
+const exampleHomeContent = {
+  banner: {
+    heading: 'Rakhi gifts are here', text: 'Pay in cash when your order arrives.',
+    primaryButton: { label: 'Shop rakhi gifts', target: 'CATEGORY', categoryId: CATEGORY_ID },
+    secondaryButton: { label: 'See everything', target: 'SHOP', categoryId: null },
+    image: null,
+  },
+  collections: { title: 'Shop by occasion', text: '', items: [{ categoryId: CATEGORY_ID, title: 'Rakhi', text: 'For brothers and sisters.', imageUrl: null }] },
+  rows: [{ categoryId: CATEGORY_ID, title: 'Gift corner', text: '' }],
+  sections: exampleHomeSections,
+};
+const exampleAdminHomePage = { version: 1, content: exampleHomeContent, standard: exampleHomeContent, updatedAt: '2026-12-23T09:00:00.000Z', updatedBy: 'Asha' };
+const wishlistSchema = { type: 'object', properties: { productIds: { type: 'array', items: { type: 'string' } }, limit: { type: 'integer' } } };
+const exampleWishlist = { productIds: [PRODUCT_ID], limit: 100 };
 
 const exampleDeliveryAddress = {
   addressLine1: '12, Gandhi Nagar',
@@ -497,6 +516,7 @@ const schemas: Record<string, Json> = {
         },
       },
       isBackorder: { type: 'boolean' },
+      rating: { type: ['object', 'null'], description: 'Average of the reviews shown on the product page; null when there are none or reviews are switched off.', properties: { average: { type: 'number' }, count: { type: 'integer' } } },
       variants: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Pack sizes, if the product has any.' },
       comboComponents: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Contents, for COMBO products.' },
       category: { type: 'object', additionalProperties: true },
@@ -876,6 +896,23 @@ const paths: Record<string, Record<string, Json>> = {
       errors: [429],
     }),
   },
+  '/home-page': {
+    get: operation({
+      tag: 'Catalog', summary: 'The website\'s home page', security: 'none',
+      description: 'What the shop chose under Website home page in the admin panel. `content: null` means nothing was chosen: show the standard page. Categories are given by slug, and anything pointing at a switched-off category is left out.',
+      data: { type: 'object', additionalProperties: true },
+      example: {
+        content: {
+          banner: { heading: 'Rakhi gifts are here', text: 'Pay in cash when your order arrives.', primaryButton: { label: 'Shop rakhi gifts', target: 'CATEGORY', categorySlug: 'rakhi' }, secondaryButton: null, image: null },
+          collections: { title: 'Shop by occasion', text: '', items: [{ categorySlug: 'rakhi', title: 'Rakhi', text: 'For brothers and sisters.', imageUrl: null }] },
+          rows: [{ categorySlug: 'gift-items', title: 'Gift corner', text: '' }],
+          sections: exampleHomeSections,
+        },
+        updatedAt: '2026-12-23T09:00:00.000Z',
+      },
+      errors: [429],
+    }),
+  },
   '/delivery-areas': {
     get: operation({
       tag: 'Catalog', summary: 'List active delivery areas', security: 'none',
@@ -1045,6 +1082,25 @@ const paths: Record<string, Record<string, Json>> = {
       parameters: [idParam('Address', exampleSavedAddress.id)],
       data: { type: 'array', items: ref('SavedAddress') }, example: [exampleSavedAddress],
       errors: [401, [404, 'ADDRESS_NOT_FOUND', 'This address does not exist.']],
+    }),
+  },
+  '/account/wishlist': {
+    get: operation({ tag: 'Account', summary: 'My saved products, newest first', security: 'account', description: 'Ids only: ask GET /products?ids= for today\'s price and stock (50 at a time). Products the shop has switched off are left out.', data: wishlistSchema, example: exampleWishlist, errors: [401] }),
+  },
+  '/account/wishlist/{productId}': {
+    put: operation({
+      tag: 'Account', summary: 'Save a product', security: 'account', description: 'Saving it again is not an error. At most 100 products.',
+      parameters: [{ ...idParam('Product', PRODUCT_ID), name: 'productId' }], data: wishlistSchema, example: exampleWishlist,
+      errors: [401, [404, 'PRODUCT_NOT_FOUND', 'This product is not available.'], [409, 'WISHLIST_FULL', 'Your wishlist can hold 100 products. Remove one to save another.']],
+    }),
+    delete: operation({ tag: 'Account', summary: 'Remove a saved product', security: 'account', parameters: [{ ...idParam('Product', PRODUCT_ID), name: 'productId' }], data: wishlistSchema, example: { productIds: [], limit: 100 }, errors: [401] }),
+  },
+  '/account/wishlist/merge': {
+    post: operation({
+      tag: 'Account', summary: 'Add what was saved on this device, after signing in', security: 'account',
+      description: 'Unknown products and anything over the limit are skipped. Returns the whole list.',
+      body: jsonBody('POST /account/wishlist/merge', mergeBody, { device: { summary: 'Newest first', value: { productIds: [PRODUCT_ID] } } }),
+      data: wishlistSchema, example: exampleWishlist, errors: [400, 401],
     }),
   },
   '/account/orders': {
@@ -1504,6 +1560,25 @@ const paths: Record<string, Record<string, Json>> = {
         deactivate: { summary: 'Hide the category', value: { isActive: false } },
       }),
       data: ref('AdminCategory'), example: exampleAdminCategory, errors: [400, 401, 404, 409],
+    }),
+  },
+
+  // ------------------------------------------------------------ Admin: website home page
+  '/admin/home-page': {
+    get: operation({
+      tag: 'Admin: Categories', summary: 'The website\'s home page, for editing', security: 'admin',
+      description: '`content` is what is saved (null: nothing yet), `standard` the website\'s standard page to start from, `version` goes back with the save.',
+      data: { type: 'object', additionalProperties: true }, example: exampleAdminHomePage, errors: [401, 403],
+    }),
+    put: operation({
+      tag: 'Admin: Categories', summary: 'Save the website\'s home page', security: 'admin',
+      description: 'The whole page at once. `content: null` puts the standard page back. Pictures must be uploaded first (POST /admin/uploads).',
+      body: jsonBody('PUT /admin/home-page', saveHomePageBodySchema, {
+        save: { summary: 'Save', value: { version: 0, content: exampleHomeContent } },
+        standard: { summary: 'Standard page again', value: { version: 1, content: null } },
+      }),
+      data: { type: 'object', additionalProperties: true }, example: exampleAdminHomePage,
+      errors: [400, 401, 403, [409, 'HOME_PAGE_CHANGED', 'Someone else changed the home page while you were editing. Reload to see their version.']],
     }),
   },
 

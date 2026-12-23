@@ -16,6 +16,7 @@ import { createRiderAppRouter } from './modules/rider-app/rider-app.routes.js';
 import { createAdminRouter } from './modules/admin/admin.routes.js';
 import { accountRouter, authRouter } from './modules/accounts/accounts.routes.js';
 import { catalogRouter } from './modules/catalog/catalog.routes.js';
+import { publicHomePageRouter } from './modules/home-page/home-page.routes.js';
 import { docsRouter } from './docs/docs.routes.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { ordersRouter } from './modules/orders/orders.routes.js';
@@ -89,7 +90,7 @@ export function createApp(options: AppOptions = {}): Express {
         ? null
         : { limit: env.catalogRateLimitPerMinute, windowMs: 60_000 };
   if (catalogLimit) {
-    const paths = ['/categories', '/brands', '/products', '/shop', '/delivery-areas'].map((path) => `${API_PREFIX}${path}`);
+    const paths = ['/categories', '/brands', '/products', '/shop', '/home-page', '/delivery-areas'].map((path) => `${API_PREFIX}${path}`);
     app.use(paths, catalogRateLimiter(catalogLimit));
   }
   const trackingLimit = options.trackingRateLimit !== undefined ? options.trackingRateLimit : env.isTest ? null : DEFAULT_TRACKING_RATE_LIMIT;
@@ -100,10 +101,11 @@ export function createApp(options: AppOptions = {}): Express {
 
   // Customer routes only (never admin or rider): an outdated customer app is asked to update (426).
   app.use(
-    ['/categories', '/brands', '/products', '/shop', '/delivery-areas', '/delivery', '/checkout', '/orders', '/auth', '/account'].map((path) => `${API_PREFIX}${path}`),
+    ['/categories', '/brands', '/products', '/shop', '/home-page', '/delivery-areas', '/delivery', '/checkout', '/orders', '/auth', '/account'].map((path) => `${API_PREFIX}${path}`),
     requireSupportedAppVersion
   );
   app.use(API_PREFIX, catalogRouter);
+  app.use(API_PREFIX, publicHomePageRouter);
   app.use(API_PREFIX, publicReviewsRouter);
   app.use(API_PREFIX, ordersRouter);
   app.use(API_PREFIX, deliveryRouter);
