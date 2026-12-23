@@ -22,6 +22,8 @@ const productInclude = {
   ...offerInclude,
   category: { select: { id: true, name: true, slug: true, parent: { select: { id: true, name: true } } } },
   images: { orderBy: { displayOrder: 'asc' } },
+  // Customers who asked to be told when it is back.
+  _count: { select: { stockAlerts: { where: { notifiedAt: null } } } },
 } satisfies Prisma.ProductInclude;
 
 type ProductWithRelations = Prisma.ProductGetPayload<{ include: typeof productInclude }>;
@@ -61,6 +63,7 @@ function toAdminProduct(product: ProductWithRelations) {
     returnWindowDays: product.returnWindowDays,
     openBoxDelivery: product.openBoxDelivery,
     isLowStock: product.kind === 'STANDARD' && availableQuantity <= product.lowStockThreshold,
+    waitingCount: product._count.stockAlerts,
     isActive: product.isActive,
     isFeatured: product.isFeatured,
     isNew: product.isNew,
@@ -212,13 +215,15 @@ export async function listProducts(query: ListProductsQuery) {
 
   const total = await prisma.product.count({ where });
   let products: ProductWithRelations[];
-  if (query.sort === 'available_asc') {
-    // Available units are a difference of two columns, so the order is worked out here: a shop's
-    // catalogue is small, and only the ids and two numbers are read for every match.
-    const rows = await prisma.product.findMany({ where, select: { id: true, stockQuantity: true, reservedQuantity: true } });
+  if (query.sort === 'available_asc' || query.sort === 'waiting_desc') {
+    // Available units are a difference of two columns, and only open requests count as waiting, so the order
+    // is worked out here: a shop's catalogue is small, and only the ids and numbers are read for every match.
+    const rows = await prisma.product.findMany({ where, select: { id: true, stockQuantity: true, reservedQuantity: true, _count: productInclude._count } });
+    const available = (row: (typeof rows)[number]) => row.stockQuantity - row.reservedQuantity;
+    const byWaiting = query.sort === 'waiting_desc';
     const { skip, take } = pageArgs(query);
     const pageIds = rows
-      .sort((x, y) => x.stockQuantity - x.reservedQuantity - (y.stockQuantity - y.reservedQuantity) || x.id.localeCompare(y.id))
+      .sort((x, y) => (byWaiting ? y._count.stockAlerts - x._count.stockAlerts : 0) || available(x) - available(y) || x.id.localeCompare(y.id))
       .slice(skip, skip + take)
       .map((row) => row.id);
     const loaded = await prisma.product.findMany({ where: { id: { in: pageIds } }, include: productInclude });

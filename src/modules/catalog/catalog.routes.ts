@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { sendSuccess } from '../../lib/http.js';
 import { listProductsQuerySchema, productIdentifierParamsSchema } from './catalog.schemas.js';
 import { readSettings, shopInfo } from '../settings/settings.service.js';
+import { stockAlertTemplate } from '../stock-alerts/stock-alerts.service.js';
 import { getProduct, listBrands, listCategories, listDeliveryAreas, listProducts } from './catalog.service.js';
 
 export const catalogRouter = Router();
@@ -25,9 +26,9 @@ catalogRouter.get('/products/:identifier', async (req, res) => {
   sendSuccess(res, await getProduct(identifier));
 });
 
-/** The shop's public contact details, edited in the admin panel under Settings. */
+/** The shop's public contact details, edited in the admin panel under Settings, and whether customers can ask for back-in-stock messages. */
 catalogRouter.get('/shop', async (_req, res) => {
-  sendSuccess(res, shopInfo(await readSettings()));
+  sendSuccess(res, { ...shopInfo(await readSettings()), stockAlerts: (await stockAlertTemplate()) !== null });
 });
 
 catalogRouter.get('/delivery-areas', async (_req, res) => {

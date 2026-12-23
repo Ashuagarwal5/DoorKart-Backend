@@ -277,6 +277,16 @@ const exampleAdminHomePage = { version: 1, content: exampleHomeContent, standard
 const exampleCoupon = { id: 'cmcoupon0000000000000001', code: 'WELCOME50', type: 'AMOUNT', amountPaise: 5000, percent: null, maxDiscountPaise: null, minimumOrderPaise: 49900, startsOn: '2027-01-01', endsOn: '2027-01-31', maxUses: 100, usesPerCustomer: 1, firstOrderOnly: true, isPublic: true, isActive: true, status: 'ACTIVE', usedCount: 12, discountGivenPaise: 60000, salesPaise: 780000, termsLocked: true, createdAt: '2026-12-23T09:00:00.000Z', updatedAt: '2026-12-23T09:00:00.000Z' };
 const wishlistSchema = { type: 'object', properties: { productIds: { type: 'array', items: { type: 'string' } }, limit: { type: 'integer' } } };
 const exampleWishlist = { productIds: [PRODUCT_ID], limit: 100 };
+const stockAlertsSchema = {
+  type: 'object',
+  properties: {
+    enabled: { type: 'boolean', description: 'False while the shop has back-in-stock messages switched off.' },
+    byEmail: { type: 'boolean', description: 'Whether an email comes as well as the inbox message.' },
+    days: { type: 'integer', description: 'A request ends after this many days.' }, limit: { type: 'integer' },
+    productIds: { type: 'array', items: { type: 'string' } },
+  },
+};
+const exampleStockAlerts = { enabled: true, byEmail: true, days: 90, limit: 50, productIds: [PRODUCT_ID] };
 
 const exampleDeliveryAddress = {
   addressLine1: '12, Gandhi Nagar',
@@ -423,6 +433,7 @@ const exampleAdminProduct = {
   availableQuantity: 42,
   lowStockThreshold: 5,
   isLowStock: false,
+  waitingCount: 4,
   isActive: true,
   allowBackorder: false,
   procurementCostPaise: 8000,
@@ -734,7 +745,7 @@ const schemas: Record<string, Json> = {
       description: 'Adds the real stock numbers and cost data that customers never see.',
       properties: {
         categoryId: str(), stockQuantity: { type: 'integer' }, reservedQuantity: { type: 'integer' },
-        lowStockThreshold: { type: 'integer' }, isLowStock: { type: 'boolean' }, isActive: { type: 'boolean' }, allowBackorder: { type: 'boolean' },
+        lowStockThreshold: { type: 'integer' }, isLowStock: { type: 'boolean' }, waitingCount: { type: 'integer', description: 'Customers who asked to be told when it is back in stock.' }, isActive: { type: 'boolean' }, allowBackorder: { type: 'boolean' },
         salePricePaise: { type: ['integer', 'null'], description: 'Timed sale price. Set with saleStartsAt and saleEndsAt, or all three null.' },
         saleStartsAt: { ...dateTime, type: ['string', 'null'] }, saleEndsAt: { ...dateTime, type: ['string', 'null'] },
         saleStatus: { type: 'string', enum: ['NONE', 'SCHEDULED', 'ACTIVE', 'ENDED'] },
@@ -892,9 +903,9 @@ const paths: Record<string, Record<string, Json>> = {
   '/shop': {
     get: operation({
       tag: 'Catalog', summary: 'Shop contact details', security: 'none',
-      description: 'The shop\'s public contact details, edited in the admin panel under Settings. `location` is the shop\'s map point (null until set): the app opens its map pin picker there.',
+      description: 'The shop\'s public contact details, edited in the admin panel under Settings. `location` is the shop\'s map point (null until set): the app opens its map pin picker there. `stockAlerts` says whether customers can ask for a message when a sold-out product is back.',
       data: { type: 'object', additionalProperties: true },
-      example: { name: 'DoorKart', phone: '+919876543210', email: 'support@doorkart.in', address: '12, Gandhi Nagar, Pune', location: { latitude: 18.516726, longitude: 73.856255 } },
+      example: { name: 'DoorKart', phone: '+919876543210', email: 'support@doorkart.in', address: '12, Gandhi Nagar, Pune', location: { latitude: 18.516726, longitude: 73.856255 }, stockAlerts: true },
       errors: [429],
     }),
   },
@@ -1096,6 +1107,21 @@ const paths: Record<string, Record<string, Json>> = {
       errors: [401, [404, 'PRODUCT_NOT_FOUND', 'This product is not available.'], [409, 'WISHLIST_FULL', 'Your wishlist can hold 100 products. Remove one to save another.']],
     }),
     delete: operation({ tag: 'Account', summary: 'Remove a saved product', security: 'account', parameters: [{ ...idParam('Product', PRODUCT_ID), name: 'productId' }], data: wishlistSchema, example: { productIds: [], limit: 100 }, errors: [401] }),
+  },
+  '/account/stock-alerts': {
+    get: operation({ tag: 'Account', summary: 'Sold-out products I am waiting for, newest first', security: 'account', description: 'Requests not answered yet. Ids only, like the wishlist.', data: stockAlertsSchema, example: exampleStockAlerts, errors: [401] }),
+  },
+  '/account/stock-alerts/{productId}': {
+    put: operation({
+      tag: 'Account', summary: 'Tell me when it is back', security: 'account',
+      description: 'One inbox message (with a push), and one email, once the product can be ordered again. Asking twice is not an error.',
+      parameters: [{ ...idParam('Product', PRODUCT_ID), name: 'productId' }], data: stockAlertsSchema, example: exampleStockAlerts,
+      errors: [
+        401, [404, 'PRODUCT_NOT_FOUND', 'This product is not available.'], [409, 'PRODUCT_IN_STOCK', 'Good news: this product is in stock now, so you can order it.'],
+        [409, 'STOCK_ALERTS_FULL', 'You can wait for 50 products at a time. Remove one to add another.'], [409, 'STOCK_ALERTS_OFF', 'Back-in-stock messages are switched off right now.'],
+      ],
+    }),
+    delete: operation({ tag: 'Account', summary: 'Stop waiting for a product', security: 'account', parameters: [{ ...idParam('Product', PRODUCT_ID), name: 'productId' }], data: stockAlertsSchema, example: { ...exampleStockAlerts, productIds: [] }, errors: [401] }),
   },
   '/account/wishlist/merge': {
     post: operation({

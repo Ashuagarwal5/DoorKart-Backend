@@ -5,6 +5,7 @@ import { currentPricePaise, saleStatus } from '../../lib/pricing.js';
 import { descendantIds, loadCategoryNodes, loadCategoryPaths, withCategoryPath } from '../../lib/category-tree.js';
 import { prisma } from '../../lib/prisma.js';
 import type { ListProductsQuery } from './catalog.schemas.js';
+import { orderableSql } from './orderable.js';
 import { readSettings, returnPolicy } from '../settings/settings.service.js';
 import { productRatings, type ProductRating } from '../reviews/reviews.service.js';
 
@@ -175,11 +176,7 @@ export async function listProducts(query: ListProductsQuery) {
 
   if (query.inStock) {
     const rows = await prisma.$queryRaw<{id:string}[]>`
-      SELECT p."id" FROM "Product" p WHERE
-      (p."kind" = 'STANDARD' AND (p."allowBackorder" OR p."stockQuantity" - p."reservedQuantity" >= p."minOrderQuantity")) OR
-      (p."kind" = 'COMBO' AND (SELECT count(*) FROM "ComboComponent" c WHERE c."comboId" = p."id") >= 2
-       AND NOT EXISTS (SELECT 1 FROM "ComboComponent" c JOIN "Product" b ON b."id" = c."productId" JOIN "Category" cat ON cat."id" = b."categoryId"
-         WHERE c."comboId" = p."id" AND (b."kind" <> 'STANDARD' OR NOT b."isActive" OR NOT cat."isActive" OR (NOT b."allowBackorder" AND b."stockQuantity" - b."reservedQuantity" < c."quantity" * p."minOrderQuantity"))))
+      SELECT p."id" FROM "Product" p WHERE ${orderableSql}
     `;
     const availableIds = rows.map(r => r.id);
     where.id = {in: availableIds.filter(id => !query.ids || query.ids.includes(id))};

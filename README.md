@@ -118,6 +118,7 @@ Base URL: `http://localhost:4000/api/v1`
 | POST   | `/orders`                      | Place an order; optional `couponCode`                        |
 | GET    | `/orders/:orderNumber`         | Needs the `X-Tracking-Token` header                          |
 | POST   | `/orders/:orderNumber/cancel`  | Needs the `X-Tracking-Token` header; only while `PLACED`     |
+| GET/PUT/DELETE | `/account/stock-alerts`, `/account/stock-alerts/:productId` | "Tell me when it's back" for a signed-in customer |
 
 There are no public endpoints that create or change products, stock, order status or
 payment. Those are the authenticated admin APIs below.
