@@ -170,6 +170,10 @@ const CASH_RISK_FLAGS = new Set(['RISKY_COD', 'BLOCKED']);
  * Each task carries its attempt key (rider-attempts.ts), which the rider app sends back with an action. A delivery
  * carries `cashRisk`: yes or no only, never which flag the shop set or its note; the app shows the warning only
  * when money is due.
+ *
+ * `pinPincodeMismatch` (on a delivery, and in a pickup's `order`) is also yes or no only: the pincode the customer's
+ * phone read from the map pin differs from the typed one, so the rider calls before going. The pin's own pincode
+ * is never sent.
  */
 export async function riderToday(riderId: string) {
   const [orders, pickups] = await Promise.all([
@@ -180,7 +184,7 @@ export async function riderToday(riderId: string) {
         id: true, orderNumber: true, orderStatus: true, customerName: true, customerPhone: true,
         addressLine1: true, addressLine2: true, landmark: true, area: true, city: true, pincode: true,
         // The delivery note and the customer's map pin (customer-given), for the rider's Navigate button.
-        deliveryInstructions: true, latitude: true, longitude: true,
+        deliveryInstructions: true, latitude: true, longitude: true, pinPincodeMismatch: true,
         grandTotalPaise: true, amountPaidPaise: true, paymentStatus: true, riderAssignedAt: true,
         customer: { select: { flag: true } },
         items: { select: { productName: true, packLabel: true, quantity: true }, orderBy: { productName: 'asc' } },
@@ -193,7 +197,7 @@ export async function riderToday(riderId: string) {
         id: true, orderId: true, kind: true, goodsStage: true, pickupScheduledFor: true, pickupSlot: true, refundTiming: true,
         approvedAmountPaise: true, refundPaidAt: true,
         items: { select: { quantity: true, orderItem: { select: { productName: true, packLabel: true } } } },
-        order: { select: { orderNumber: true, customerName: true, customerPhone: true, addressLine1: true, addressLine2: true, landmark: true, area: true, city: true, pincode: true, deliveryInstructions: true, latitude: true, longitude: true } },
+        order: { select: { orderNumber: true, customerName: true, customerPhone: true, addressLine1: true, addressLine2: true, landmark: true, area: true, city: true, pincode: true, deliveryInstructions: true, latitude: true, longitude: true, pinPincodeMismatch: true } },
       },
     }),
   ]);

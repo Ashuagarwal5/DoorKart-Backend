@@ -79,7 +79,7 @@ Rider, about themselves only. The panel's My day uses `/api/v1/admin/rider/*` wi
 
 - `POST /api/v1/rider/auth/login` with `{ email, password }` returns `{ token, expiresAt, rider, api: { version } }`. It only signs in rider accounts; a shop account gets the same answer as a wrong password. It shares the panel's sign-in attempt limits.
 - `POST /auth/logout`, `GET /auth/me` (`{ rider, api: { version } }`)
-- `GET /today`: the rider's open deliveries and pickups, with `cashInHandPaise`. Every task carries its `attemptKey`; every delivery a yes/no `cashRisk` (the shop flagged the customer RISKY_COD or BLOCKED; never which flag, never its note).
+- `GET /today`: the rider's open deliveries and pickups, with `cashInHandPaise`. Every task carries its `attemptKey`; every delivery a yes/no `cashRisk` (the shop flagged the customer RISKY_COD or BLOCKED; never which flag, never its note). Every delivery, and the `order` of every pickup, carries a yes/no `pinPincodeMismatch` (the customer's map pin and typed pincode differ; never the pin's own pincode).
 - `GET /cash`, `GET /ledger`
 - `GET /history?from&to&page&limit`: the rider's own finished work (delivered, failed, picked up, missed, moved away) and cash, over at most 31 IST shop days, paged.
 - `GET /operations/:requestId`: whether one of the rider's own requests went through, by its request key.

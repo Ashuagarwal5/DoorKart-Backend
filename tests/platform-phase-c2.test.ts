@@ -60,6 +60,6 @@ describe('the rider task', () => {
     const assigned = await admin.post(`/api/v1/admin/orders/${order.id}/rider`).send({ riderId: rider.id, requestId: randomUUID() });
     expect(assigned.status).toBe(200);
     const today = await riderToday(rider.id);
-    expect(today.deliveries[0]).toMatchObject({ deliveryInstructions: 'Ring twice, blue gate', latitude: PIN.latitude, longitude: PIN.longitude });
+    expect(today.deliveries[0]).toMatchObject({ deliveryInstructions: 'Ring twice, blue gate', latitude: PIN.latitude, longitude: PIN.longitude, pinPincodeMismatch: false });
   });
 });

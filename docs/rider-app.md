@@ -1,6 +1,6 @@
 # Rider app: backend contract (Phase 1)
 
-The DoorKart Rider app (`App/DoorKartRider`, planned) uses the rider API at `/api/v1/rider` with a bearer token.
+The DoorKart Rider app (`App/DoorKartRider`) uses the rider API at `/api/v1/rider` with a bearer token.
 Phase 1 made that API safe for a phone on a weak connection: every action can be repeated without doing it twice,
 and an action made against an earlier state of a delivery or pickup can never land on a newer one. The admin
 panel's My day runs the same handlers at `/api/v1/admin/rider` and gets the same protection.
@@ -183,6 +183,16 @@ one that arrives later. Otherwise the same cash is counted twice: once by the sh
   covers both: "Cash risk: collect the cash before handing over the goods".
 - **Only when money is due:** apps show it only when `amountDuePaise > 0`. My day does.
 - **Never sent:** which flag it is and the shop's private note.
+
+## Pin warning
+
+- **`pinPincodeMismatch`:** `/today` deliveries, and the `order` of each pickup, carry `true` when the pincode the
+  customer's phone read from their map pin differs from the pincode they typed. It is the value already kept on the
+  order (`Order.pinPincodeMismatch`): no migration, and `api.version` stays 2.
+- **What to show:** "The pin may be wrong. Call the customer before you go." above Navigate, with Call beside it.
+  Navigate stays available. The rider app and My day both show it.
+- **A missing field counts as no,** so the app also works with a server from before this field.
+- **Never sent:** the pin's own pincode.
 
 ## API version
 
