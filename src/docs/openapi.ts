@@ -60,7 +60,10 @@ import {
   handoverBody,
   ledgerQuery,
   periodQuery,
+  reportBody,
   riderHistoryQuery,
+  settleBody,
+  settlementsQuery,
 } from '../modules/admin/riders/riders.schemas.js';
 import { paginationQuery } from '../lib/pagination.js';
 import { mergeBody } from '../modules/wishlist/wishlist.service.js';
@@ -806,7 +809,18 @@ const examplePayment = {
   id: PAYMENT_ID, kind: 'RECEIVED', method: 'UPI', amountPaise: 10000, reference: 'UPI-4471-AXIS', note: null, reversesId: null,
   recordedByName: 'Shop Owner', happenedAt: NOW, createdAt: NOW, reversed: false, collectedByRider: null,
 };
-const exampleRider = { id: RIDER_ID, name: 'Ravi Kumar', email: 'ravi@doorkart.in', isActive: true, openDeliveries: 2, openPickups: 1, cashInHandPaise: 23000 };
+const exampleReport = {
+  id: 'clx9u2k4a0001abcd1234report', operationRef: '3F2B-8C1E', action: 'DELIVERED', order: { id: ORDER_ID, orderNumber: ORDER_NUMBER, customerName: 'Priya Sharma' }, returnReference: null,
+  phoneAmountPaise: 23000, receiptNumber: null, refusalCode: 'TASK_CHANGED', phoneTime: NOW, reportedAt: NOW,
+};
+const exampleSettlements = {
+  open: [],
+  settled: {
+    items: [{ ...exampleReport, resolution: 'PAYMENT_RECORDED', recordedAmountPaise: 23000, reason: 'Ravi handed the cash in at 6 pm', settledAt: NOW, settledByName: 'Shop Owner', paymentReversed: false }],
+    pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
+  },
+};
+const exampleRider = { id: RIDER_ID, name: 'Ravi Kumar', email: 'ravi@doorkart.in', isActive: true, openDeliveries: 2, openPickups: 1, cashInHandPaise: 23000, openReports: 0 };
 const exampleCashEntry = {
   id: 'clx9e2k4a0001abcd1234entry0', type: 'COD_COLLECTED', amountPaise: 23000, note: null, recordedByName: 'Ravi Kumar', happenedAt: NOW, createdAt: NOW,
   order: { id: ORDER_ID, orderNumber: ORDER_NUMBER }, returnReference: null,
@@ -1775,6 +1789,34 @@ const paths: Record<string, Record<string, Json>> = {
       data: { type: 'object', properties: { cashInHandPaise: { type: 'integer' } } }, example: { cashInHandPaise: 18000 }, errors: [400, 401, 403, 404, 409],
     }),
   },
+  '/admin/riders/{id}/settlements': {
+    get: operation({
+      tag: 'Admin: Riders', summary: 'Money updates from a rider\'s phone that wait for the shop, and the closed ones', security: 'admin',
+      parameters: [idParam('Rider', RIDER_ID), ...queryParameters(settlementsQuery, { page: 1, limit: 25 })],
+      description: 'An update the server refused and the rider sent to the shop. `open` is oldest first; `settled` is newest first, a page at a time. `paymentReversed` says the linked payment was reversed afterwards.',
+      data: { type: 'object', additionalProperties: true }, example: { ...exampleSettlements, open: [exampleReport] }, errors: [400, 401, 403, 404],
+    }),
+    post: operation({
+      tag: 'Admin: Riders', summary: 'Close a money update from a rider\'s phone', security: 'admin', status: 201, okDescription: 'Closed', parameters: [idParam('Rider', RIDER_ID)],
+      description: 'Never creates or changes money: record it first in the usual way, then link that record. A payment must be cash on this order naming this rider and not reversed; a refund must be this rider\'s for this return; a correction must go in the direction the money moved. Each record closes one update. `NO_MONEY_MOVED` needs a super admin and `currentPassword`. Kept permanently.',
+      body: jsonBody('POST /admin/riders/{id}/settlements', settleBody, {
+        payment: { summary: 'The cash was recorded as a payment', value: { requestId: REQUEST_ID, reportId: 'clx9u2k4a0001abcd1234report', resolution: 'PAYMENT_RECORDED', orderPaymentId: 'clx9p2k4a0001abcd1234payment', reason: 'Ravi handed the cash in at 6 pm' } },
+        none: { summary: 'No money moved (super admin)', value: { requestId: REQUEST_ID, reportId: 'clx9u2k4a0001abcd1234report', resolution: 'NO_MONEY_MOVED', reason: 'Customer paid Sunil, not Ravi', currentPassword: 'the-super-admin-password' } },
+      }),
+      data: { type: 'object', additionalProperties: true }, example: exampleSettlements,
+      errors: [400, 401, 403, [404, 'SETTLEMENT_NOT_FOUND', 'This update from the rider\'s phone does not exist.'], [409, 'OPERATION_ALREADY_SETTLED', 'This update is already closed. Reload the page to see how.'], [422, 'SETTLEMENT_NOT_ALLOWED', 'Choose a cash payment on this order that names this rider and was not reversed.'], 429],
+    }),
+  },
+  '/admin/riders/{id}/settlements/{reportId}': {
+    get: operation({
+      tag: 'Admin: Riders', summary: 'One waiting update, with the records that could close it', security: 'admin',
+      parameters: [idParam('Rider', RIDER_ID), pathParam('reportId', 'The update\'s id from the list', 'clx9u2k4a0001abcd1234report')],
+      description: 'Only records a settlement would accept: this rider\'s cash payments on the order, the refund for the return, and the latest matching corrections. Amounts are positive.',
+      data: { type: 'object', additionalProperties: true },
+      example: { report: exampleReport, payments: [{ id: 'clx9p2k4a0001abcd1234payment', amountPaise: 23000, note: null, recordedByName: 'Shop Owner', happenedAt: NOW }], refunds: [], corrections: [] },
+      errors: [401, 403, 404],
+    }),
+  },
   '/admin/cash/daily': {
     get: operation({
       tag: 'Admin: Cash', summary: 'One shop day of money in and out', security: 'admin', parameters: queryParameters(dayQuery, { date: '2026-11-04' }),
@@ -1838,10 +1880,23 @@ const paths: Record<string, Record<string, Json>> = {
     get: operation({
       tag: 'Rider app', summary: 'Did my request go through?', security: 'rider',
       parameters: [pathParam('requestId', 'The request key (UUID) the app sent with the action', REQUEST_ID)],
-      description: 'Looks the request key up where each action keeps it, only among the signed-in rider\'s own actions: exact, whatever the date, never by matching history. `applied` is null when this rider\'s key did nothing (or is not this rider\'s). `operationRef` is the short code the app shows. `settlement` stays null until shop settlements exist. Read-only.',
+      description: 'Looks the request key up where each action keeps it, only among the signed-in rider\'s own actions: exact, whatever the date, never by matching history. `applied` is null when this rider\'s key did nothing (or is not this rider\'s). `operationRef` is the short code the app shows. `report` says when it was sent to the shop, and `settlement` how the shop closed it (both null otherwise). Read-only.',
       data: { type: 'object', additionalProperties: true },
-      example: { requestId: REQUEST_ID, operationRef: '3F2B-8C1E', applied: { action: 'DELIVERED', taskType: 'ORDER', taskId: ORDER_ID, reference: ORDER_NUMBER, appliedAt: NOW }, settlement: null },
+      example: { requestId: REQUEST_ID, operationRef: '3F2B-8C1E', applied: { action: 'DELIVERED', taskType: 'ORDER', taskId: ORDER_ID, reference: ORDER_NUMBER, appliedAt: NOW }, report: null, settlement: null },
       errors: [400, 401, 403],
+    }),
+  },
+  '/rider/reports': {
+    post: operation({
+      tag: 'Rider app', summary: 'Send a refused money update to the shop', security: 'rider',
+      description: 'For cash collected or a door refund paid that the server refused to record. Sends the full `requestId` the action was sent with; from then on that key is never applied (`OPERATION_REPORTED`). `result` is REPORTED, ALREADY_REPORTED (the same again), or ALREADY_APPLIED when the update had gone through after all (nothing is written). The task must be or have been this rider\'s.',
+      body: jsonBody('POST /rider/reports', reportBody, {
+        delivered: { summary: 'Cash collected', value: { requestId: REQUEST_ID, action: 'DELIVERED', orderId: ORDER_ID, amountPaise: 23000, refusalCode: 'TASK_CHANGED', phoneTime: NOW } },
+        pickedUp: { summary: 'Refund paid at the door', value: { requestId: REQUEST_ID, action: 'PICKED_UP', returnCaseId: RETURN_ID, amountPaise: 5000, receiptNumber: 'DOOR-41', refusalCode: 'RETURN_CONFLICT' } },
+      }),
+      data: { type: 'object', additionalProperties: true },
+      example: { result: 'REPORTED', requestId: REQUEST_ID, operationRef: '3F2B-8C1E', applied: null, report: { reportedAt: NOW }, settlement: null },
+      errors: [400, 401, 403, [404, 'ORDER_NOT_FOUND', 'This order was never on your list.'], [409, 'IDEMPOTENCY_CONFLICT', 'This update was already sent to the shop with other details.']],
     }),
   },
   '/rider/orders/{id}/start': {

@@ -8,13 +8,12 @@ import { idParamsSchema } from '../../../lib/params.js';
 import { prisma } from '../../../lib/prisma.js';
 import { isUniqueViolation } from '../../../lib/prisma-errors.js';
 import { getAdmin, requireRole } from '../../../middleware/admin-auth.js';
-import type { Request } from 'express';
 
 import type { LoginRateLimit } from '../auth/admin-auth.routes.js';
 import { clearSignInLock, signInLocks } from '../auth/login-lockout.js';
-import { hashPassword, validateNewPassword, verifyPassword } from '../auth/password.js';
+import { confirmActorPassword } from '../auth/confirm-password.js';
+import { hashPassword, validateNewPassword } from '../auth/password.js';
 import { passwordCheckLimiter } from '../auth/password-limits.js';
-import type { AdminContext } from '../auth/session.js';
 import { recordSecurityEvent } from '../../security/audit.service.js';
 import { openWorkOf } from '../riders/riders.service.js';
 import { cashInHand } from '../riders/rider-cash.service.js';
@@ -78,18 +77,6 @@ const updateBodySchema = z
 
 const resetPasswordBodySchema = z.strictObject({ newPassword: passwordSchema, currentPassword: currentPasswordSchema.optional() });
 const unlockBodySchema = z.strictObject({ currentPassword: currentPasswordSchema.optional() });
-
-/**
- * Confirms the actor's own password. Missing: 400 REAUTH_REQUIRED. Wrong: audited, then 422 (not 401,
- * which would sign the panel out). The rate limiter in front counts the failures.
- */
-async function confirmActorPassword(actor: AdminContext, password: string | undefined, req: Request): Promise<void> {
-  if (!password) throw new AppError(400, 'REAUTH_REQUIRED', 'Enter your password to confirm this change.');
-  const own = await prisma.adminUser.findUnique({ where: { id: actor.id }, select: { passwordHash: true } });
-  if (own && (await verifyPassword(password, own.passwordHash))) return;
-  await recordSecurityEvent(prisma, { action: 'REAUTH_FAILED', actor, details: { route: `${req.method} ${req.baseUrl}${req.route?.path ?? ''}` }, req });
-  throw new AppError(422, 'INVALID_CREDENTIALS', 'Your password is not correct.');
-}
 
 function assertStrongPassword(password: string): void {
   const problem = validateNewPassword(password);

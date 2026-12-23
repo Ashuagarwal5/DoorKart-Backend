@@ -10,6 +10,7 @@ import { returnActionBody, type ReturnActionInput } from '../returns/returns.sch
 import { actOnReturn } from '../returns/returns.service.js';
 import { deliveryAttemptKey, pickupAttemptKey } from './rider-attempts.js';
 import { cashInHand } from './rider-cash.service.js';
+import { refuseReported, statusRequestId } from './rider-request-keys.js';
 
 /**
  * What a signed-in rider can do, only on their own work. An order or pickup that is not theirs answers
@@ -21,9 +22,10 @@ import { cashInHand } from './rider-cash.service.js';
  *      the task's current state), even if the task has moved on since; the same key with other content is
  *      refused (IDEMPOTENCY_CONFLICT). Order actions keep the key on the status-history row they write;
  *      pickups on their return-case event.
- *   2. its attempt key (rider-attempts.ts): when the task changed since the rider saw it, the action is refused
+ *   2. a key the rider sent to the shop is never applied (OPERATION_REPORTED, rider-request-keys.ts);
+ *   3. its attempt key (rider-attempts.ts): when the task changed since the rider saw it, the action is refused
  *      with TASK_CHANGED and nothing happens, so a late request never lands on a newer attempt;
- *   3. the business rules, unchanged.
+ *   4. the business rules, unchanged.
  * The rider app must send both keys; My day may leave them out (older pages), and then gets today's behaviour.
  */
 
@@ -33,9 +35,6 @@ type Keys = { requestId?: string | undefined; attemptKey?: string | undefined };
 
 const rupees = (paise: number) => `₹${(paise / 100).toFixed(2)}`;
 const notOnYourList = () => notFound('ORDER_NOT_FOUND', 'This order is not on your list.');
-
-/** The key a rider order action keeps on the status-history row it writes. */
-export const statusRequestId = (requestId: string) => `rider:${requestId}`;
 
 /** What a rider order action asked for. The attempt key is a precondition, not content, so it is left out. */
 function fingerprint(action: RiderOrderAction, orderId: string, riderId: string, body: Record<string, string | number>) {
@@ -71,6 +70,7 @@ async function openOrderAction(tx: TransactionClient, orderId: string, rider: Ad
       if (order.riderId !== rider.id) throw notOnYourList();
       throw conflict('IDEMPOTENCY_CONFLICT', 'This retry key was already used for a different action.');
     }
+    await refuseReported(tx, rider.id, request.requestId);
   }
   if (order.riderId !== rider.id) throw notOnYourList();
   return { order, replayedAt: null };

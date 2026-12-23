@@ -71,6 +71,29 @@ export const riderHistoryQuery = z
 
 export const operationParams = z.strictObject({ requestId });
 
+/** "Send to the shop": a money update the server refused, with the request key and amount it was sent with. */
+const reported = {
+  requestId,
+  amountPaise: z.number().int().min(1).max(2_147_483_647),
+  refusalCode: z.string().regex(/^[A-Z][A-Z0-9_]{2,59}$/).optional(),
+  phoneTime: z.iso.datetime().optional(),
+};
+export const reportBody = z.discriminatedUnion('action', [
+  z.strictObject({ ...reported, action: z.literal('DELIVERED'), orderId: id }),
+  z.strictObject({ ...reported, action: z.literal('PICKED_UP'), returnCaseId: id, receiptNumber: receiptNumber.optional() }),
+]);
+
+export const settlementsQuery = z.strictObject(paginationQuery);
+export const reportParams = z.strictObject({ id, reportId: id });
+/** How the shop closes a reported update: the money's own record, or none (super admin with their password). */
+const settling = { requestId, reportId: id, reason: z.string().trim().min(5, 'Give a reason of at least 5 characters.').max(300) };
+export const settleBody = z.discriminatedUnion('resolution', [
+  z.strictObject({ ...settling, resolution: z.literal('PAYMENT_RECORDED'), orderPaymentId: id }),
+  z.strictObject({ ...settling, resolution: z.literal('REFUND_RECORDED'), cashEntryId: id }),
+  z.strictObject({ ...settling, resolution: z.literal('CORRECTION_RECORDED'), cashEntryId: id }),
+  z.strictObject({ ...settling, resolution: z.literal('NO_MONEY_MOVED'), currentPassword: z.string().min(1).max(200).optional() }),
+]);
+
 export const bulkAssignBody = z.strictObject({
   requestId: z.uuid(),
   orderIds: z.array(id).min(1).max(100),

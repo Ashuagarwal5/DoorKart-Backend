@@ -21,10 +21,10 @@ import { createRiderSelfRouter } from '../admin/riders/riders.routes.js';
  * rider is deactivated. Cookies are never read here, so a web page cannot act through a signed-in browser.
  *
  * `api.version` tells the app what this server supports. Version 2 means request and attempt keys, exact replays,
- * TASK_CHANGED, /history and /operations. The app sends no action to a server below the version it needs (an older
+ * TASK_CHANGED, /history and /operations; version 3 adds /reports and the shop's settlements. The app sends no action to a server below the version it needs (an older
  * server refuses the new fields anyway, because its request schemas are strict), and shows My day instead.
  */
-export const RIDER_API_VERSION = 2;
+export const RIDER_API_VERSION = 3;
 const api = { version: RIDER_API_VERSION };
 
 const TOKEN = /^Bearer\s+([A-Za-z0-9_-]{20,200})$/;

@@ -25,7 +25,7 @@ export async function cashInHand(client: Client, riderId: string) {
  * Locks the rider's row, then reads it. New cash (collected or handed out) needs an active rider, checked after
  * the lock: deactivation takes the same lock, so the two can never pass each other.
  */
-async function lockRider(tx: TransactionClient, riderId: string, options: { requireActive?: boolean } = {}) {
+export async function lockRider(tx: TransactionClient, riderId: string, options: { requireActive?: boolean } = {}) {
   await tx.$queryRaw`SELECT "id" FROM "AdminUser" WHERE "id" = ${riderId} FOR UPDATE`;
   const rider = await tx.adminUser.findUnique({ where: { id: riderId }, select: { id: true, name: true, role: true, isActive: true } });
   if (!rider || rider.role !== 'RIDER') throw notFound('RIDER_NOT_AVAILABLE', 'This rider does not exist.');

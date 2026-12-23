@@ -7,6 +7,7 @@ import { assertLocationChecked } from '../../delivery/location-check.js';
 import type { AdminContext } from '../auth/session.js';
 import { deliveryAttemptKeys, pickupAttemptKeys } from './rider-attempts.js';
 import { cashInHand } from './rider-cash.service.js';
+import { openReportCounts } from './rider-settlements.service.js';
 
 /**
  * Riders are staff accounts with the RIDER role. Deliveries (orders) and pickups (return cases) are assigned to
@@ -37,16 +38,19 @@ export async function listRiders() {
     select: { id: true, name: true, email: true, isActive: true },
     orderBy: [{ isActive: 'desc' }, { name: 'asc' }, { id: 'asc' }],
   });
-  const [deliveries, pickups, cash] = await Promise.all([
+  const [deliveries, pickups, cash, reports] = await Promise.all([
     prisma.order.groupBy({ by: ['riderId'], where: { riderId: { not: null }, orderStatus: { in: ASSIGNABLE_ORDER_STATUSES } }, _count: { _all: true } }),
     prisma.returnCase.groupBy({ by: ['pickupRiderId'], where: { pickupRiderId: { not: null }, status: 'APPROVED', goodsStage: { in: [...OPEN_PICKUP_STAGES] } }, _count: { _all: true } }),
     prisma.riderCashEntry.groupBy({ by: ['riderId'], _sum: { amountPaise: true } }),
+    openReportCounts(),
   ]);
   return riders.map((rider) => ({
     ...rider,
     openDeliveries: deliveries.find((row) => row.riderId === rider.id)?._count._all ?? 0,
     openPickups: pickups.find((row) => row.pickupRiderId === rider.id)?._count._all ?? 0,
     cashInHandPaise: cash.find((row) => row.riderId === rider.id)?._sum.amountPaise ?? 0,
+    // Money updates from their phone that wait for the shop.
+    openReports: reports.get(rider.id) ?? 0,
   }));
 }
 

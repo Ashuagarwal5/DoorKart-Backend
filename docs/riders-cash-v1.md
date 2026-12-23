@@ -73,6 +73,8 @@ Shop (`/api/v1/admin`, cookie sign-in, ADMIN or SUPER_ADMIN):
 - `POST /orders/:id/rider`, `POST /orders/assign-rider`, `POST /returns/:id/pickup-rider`
 - `GET /riders`, `GET /riders/:id`, `GET /riders/:id/ledger`, `GET /riders/:id/history?from&to`, `GET /riders/:id/history/export`
 - `POST /riders/:id/handovers`, `POST /riders/:id/corrections` (SUPER_ADMIN only)
+- `GET /riders/:id/settlements`, `GET /riders/:id/settlements/:reportId`, `POST /riders/:id/settlements`: money updates a
+  rider's phone could not record, closed by the shop ("no money moved" is SUPER_ADMIN only; see `docs/rider-app.md`)
 - `GET /cash/daily?date`, `GET /cash/daily/export?date`
 
 Rider, about themselves only. The panel's My day uses `/api/v1/admin/rider/*` with the cookie. The rider app uses `/api/v1/rider/*` with `Authorization: Bearer <token>`:
@@ -83,6 +85,7 @@ Rider, about themselves only. The panel's My day uses `/api/v1/admin/rider/*` wi
 - `GET /cash`, `GET /ledger`
 - `GET /history?from&to&page&limit`: the rider's own finished work (delivered, failed, picked up, missed, moved away) and cash, over at most 31 IST shop days, paged.
 - `GET /operations/:requestId`: whether one of the rider's own requests went through, by its request key.
+- `POST /reports` (rider app only): sends a refused money update to the shop.
 - `POST /orders/:id/start` with `{ requestId, attemptKey }`: a packed order goes out for delivery.
 - `POST /orders/:id/delivered` with `{ requestId, attemptKey, cashCollectedPaise }`. The delivery and the cash are saved together. Less than the amount due is allowed; more is refused.
 - `POST /orders/:id/failed` with `{ requestId, attemptKey, reason }`.

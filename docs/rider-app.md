@@ -67,9 +67,10 @@ Examples of what this stops:
 Inside the action's transaction, after locking the order:
 
 1. **Request key.** If it was used before, answer REPLAYED (or `IDEMPOTENCY_CONFLICT`).
-2. **Ownership.** The task must be the signed-in rider's; otherwise `404` ("not on your list").
-3. **Attempt key.** If it differs from the current one, answer `TASK_CHANGED`.
-4. **The business rules,** as before (`docs/riders-cash-v1.md`).
+2. **Sent to the shop.** If the key has a report, answer `OPERATION_REPORTED`; it is never applied.
+3. **Ownership.** The task must be the signed-in rider's; otherwise `404` ("not on your list").
+4. **Attempt key.** If it differs from the current one, answer `TASK_CHANGED`.
+5. **The business rules,** as before (`docs/riders-cash-v1.md`).
 
 ## Doors and compatibility
 
@@ -105,7 +106,9 @@ action keeps it, and only among the signed-in rider's own actions:
 
 ```
 { requestId, operationRef: '3F2B-8C1E', applied: { action, taskType, taskId, reference, appliedAt } | null,
-  settlement: null }
+  report: { reportedAt } | null,
+  settlement: { resolution, action, taskType, taskId, reference, phoneAmountPaise, recordedAmountPaise,
+    settledAt, settledByName } | null }
 ```
 
 - **`action`** is START, DELIVERED, FAILED, PICKED_UP or MISSED.
@@ -115,46 +118,49 @@ action keeps it, and only among the signed-in rider's own actions:
   on dates, midnight or history pages.
 - **Another rider's key, or a key that did nothing,** answers `applied: null`.
 - **Read-only.**
-- **`settlement`** stays null until shop settlements exist (plan Phase 3).
+- **`report`** and **`settlement`** say whether the rider sent it to the shop and how the shop closed it. The app
+  clears its record only when the task and action match. The shop's reason is not sent.
 - **Older deliveries:** a delivery with cash recorded before Phase 1 is still found, by its payment key.
 
-## Phase 3 requirement: money that was reported or settled is never applied later
+## Money updates the server refused: reports and settlements (Phase 3)
 
-Not built in Phase 1. It is written down here so that Phase 3 cannot miss it.
+Some money operations never get recorded from the phone: Delivered with cash, or Picked up with a door refund, that
+the server refused (the order moved to another rider, the task changed, a receipt number was used). The cash still
+moved, so the shop has to look at it. Two kinds of permanent row in `RiderOperationSettlement` handle that:
 
-**What it is about.** Some financial operations never reached the server, or were refused by it: Delivered with
-cash, or Picked up with a door refund. Phase 3 adds two records for such an operation, both permanent rows in the
-approved settlement table (plan section 6.6, Option B):
-- a **report**: the rider app's "Send to the shop", which gives the shop the full request key;
-- a **settlement**: the shop closing that key.
+- **REPORT:** the rider app's "Send to the shop", `POST /api/v1/rider/reports`. It carries the full request key, so
+  nobody types one, with the task, the amount, the receipt number, the server's refusal code and the phone's own time.
+- **SETTLEMENT:** the shop closing that report, `POST /api/v1/admin/riders/:id/settlements`.
 
-**The rule.** Once a request key has been reported or settled, a request with that key must never be applied, even
-one that arrives later. Otherwise the same cash is counted twice: once by the shop, and once by the phone.
+**Neither ever creates or changes money.** When money moved, the shop first records it in the usual way, and the
+settlement points at that record:
 
-- **Already covered by Phase 1:** every change the shop makes adds a row that the task's attempt key counts. That
-  includes a payment it records for the operation (or links in a settlement), a status change, a reversal and a
-  reassignment. So a late copy of the original request is refused with `TASK_CHANGED`.
-- **Not covered:**
-  - a report;
-  - a settlement that adds no counted row, such as "no money moved".
+| Resolution | Points at | Who |
+|---|---|---|
+| `PAYMENT_RECORDED` | A cash payment on this order that names this rider and is not reversed | Admin, Super Admin |
+| `REFUND_RECORDED` | This rider's refund entry for this return | Admin, Super Admin |
+| `CORRECTION_RECORDED` | A Super Admin correction of this rider's cash, in the direction the money moved | Admin, Super Admin |
+| `NO_MONEY_MOVED` | Nothing | Super Admin, with their password |
 
-  Neither changes the attempt key. So a late request with the old key would still match the task.
-- **So Phase 3 must do three things:**
-  - **Check every rider action against reports and settlements.** Look for a report or a settlement of that rider
-    and request key:
-    - under the order lock;
-    - right after the replay check;
-    - before anything is applied.
+- **Once each:** one report per rider and key, one settlement per report, and each payment or cash entry closes one
+  update (unique indexes, under the order and rider locks). A second try answers `409 OPERATION_ALREADY_SETTLED`; a
+  record that does not fit, `422 SETTLEMENT_NOT_ALLOWED`.
+- **Both amounts are kept,** the phone's and the recorded one, so a difference stays visible.
+- **A later reversal** of the linked payment does not reopen the settlement; the list shows `paymentReversed`.
+- **Cash already recorded at the counter** (without naming the rider) is closed as "no money moved", with the reason.
+- **Only for tasks that are or were the rider's;** any other answers 404. Only the app's door has `/reports`.
+- **A lost phone** has nothing to settle: its updates are gone with it, and the daily cash page shows the gap.
 
-    If one exists, refuse the action with a 409.
-  - **Lock the order when recording a report or a settlement.** Take the task's order lock, which every rider action
-    takes first. Under that lock, refuse a key that was already applied: its status-history key, its
-    `rider-delivered:` payment key, or its pickup event key. So an operation is never both applied and reported or
-    settled.
-  - **Fill `settlement` in the lookup above** from the same table.
+**A reported key is never applied.** Otherwise the same cash could be counted twice: once by the shop, and once by a
+late request from the phone. The attempt key does not cover it, because a report and a "no money moved" settlement add
+no row it counts. So:
+
+- **Every rider action,** under the order lock and right after the replay check, refuses a key with a report:
+  `409 OPERATION_REPORTED` (`rider-request-keys.ts`). Every settlement has a report, so that one check covers both.
+- **Reporting takes the same order lock** and first looks for the key where the actions keep it. If the update went
+  through after all, nothing is written and the answer is `ALREADY_APPLIED`.
 - **On the phone:** the app never sends on its own a reminder that was not sent, or an operation waiting under
-  "Needs the shop" (plan sections 4.2 and 4.4). The server rule above is what guarantees it, whatever the phone
-  does.
+  "Needs the shop" (plan sections 4.2 and 4.4). The server rule above guarantees it, whatever the phone does.
 
 ## The rider's history: `GET /history`
 
@@ -196,8 +202,9 @@ one that arrives later. Otherwise the same cash is counted twice: once by the sh
 
 ## API version
 
-- **Where:** `POST /auth/login` and `GET /auth/me` return `api: { version: 2 }`.
+- **Where:** `POST /auth/login` and `GET /auth/me` return `api: { version: 3 }`.
 - **Version 2 means:** request and attempt keys, exact replays, `TASK_CHANGED`, `/history` and `/operations`.
+- **Version 3 adds:** `/reports`, and `report` and `settlement` in `/operations`.
 - **The app sends no action** to a server below the version it needs; it shows read-only lists and points the rider
   to My day.
 - **Why the check matters:** an older server would refuse the new fields anyway, because its request schemas are
@@ -216,6 +223,13 @@ one that arrives later. Otherwise the same cash is counted twice: once by the sh
   - Afterwards all row counts were unchanged and `prisma migrate diff` showed no drift.
   - The migration was first rehearsed on a restored copy of the Phase 0 backup, on a spare port.
 - **No production migration** is part of this work.
+
+## Migration `20261223180000_rider_operation_settlements`
+
+- **Adds** the table `RiderOperationSettlement` and its three enums. No existing table or row changes.
+- **Checks** tie each kind and resolution to the columns it needs; a trigger refuses UPDATE and DELETE.
+- **Rolling back the code** keeps the table; older code never reads it. A key that was reported could then be applied
+  by a late request, so close or note the open updates first.
 
 ## Deployment and rollback
 

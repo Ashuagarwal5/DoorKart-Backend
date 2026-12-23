@@ -4,7 +4,10 @@ import { sendDownload, sendSuccess } from '../../../lib/http.js';
 import { idParamsSchema } from '../../../lib/params.js';
 import { prisma } from '../../../lib/prisma.js';
 import { shopDateRange } from '../../../lib/time.js';
+import { forbidden } from '../../../lib/errors.js';
 import { getAdmin, requireRole } from '../../../middleware/admin-auth.js';
+import { confirmActorPassword } from '../auth/confirm-password.js';
+import { passwordCheckLimiter } from '../auth/password-limits.js';
 import { cashInHand, recordCorrection, recordHandover, riderLedger } from './rider-cash.service.js';
 import { XLSX_CONTENT_TYPE } from '../../../lib/xlsx.js';
 import { dailyCashWorkbook, riderHistoryWorkbook } from './rider-exports.service.js';
@@ -12,10 +15,12 @@ import { dailyCash, riderDetail, riderHistory, riderOwnHistory } from './rider-r
 import {
   appDeliveredBody, appFailedBody, appMissedBody, appPickedUpBody, appStartBody, correctionBody, dayQuery, handoverBody, ledgerQuery,
   operationParams, periodQuery, riderDeliveredBody, riderFailedBody, riderHistoryQuery, riderMissedBody, riderPickedUpBody, riderStartBody,
+  reportBody, reportParams, settleBody, settlementsQuery,
 } from './riders.schemas.js';
 import { listRiders, riderToday } from './riders.service.js';
 import { markDelivered, markDeliveryFailed, markPickedUp, markPickupMissed, startDelivery } from './rider-actions.service.js';
-import { lookupOperation } from './rider-operations.service.js';
+import { lookupOperation, reportOperation } from './rider-operations.service.js';
+import { listSettlements, settlementMatches, settleReport } from './rider-settlements.service.js';
 
 /** For the shop (Admin, Super Admin): riders, their cash and their history. */
 export const adminRidersRouter = Router();
@@ -48,6 +53,34 @@ adminRidersRouter.post('/:id/corrections', requireRole('SUPER_ADMIN'), async (re
   const { id } = idParamsSchema.parse(req.params);
   sendSuccess(res, await recordCorrection(id, correctionBody.parse(req.body), getAdmin(res)), 201);
 });
+/** Money updates from this rider's phone that the server refused: waiting for the shop, and closed. */
+adminRidersRouter.get('/:id/settlements', async (req, res) => {
+  const { id } = idParamsSchema.parse(req.params);
+  sendSuccess(res, await listSettlements(id, settlementsQuery.parse(req.query)));
+});
+/** One waiting update, with the records that could close it. */
+adminRidersRouter.get('/:id/settlements/:reportId', async (req, res) => {
+  const { id, reportId } = reportParams.parse(req.params);
+  sendSuccess(res, await settlementMatches(id, reportId));
+});
+/** Closes one. Never moves money. "No money moved" is for a super admin, confirmed with their password. */
+adminRidersRouter.post(
+  '/:id/settlements',
+  (req, res, next) => ((req.body as { resolution?: unknown } | undefined)?.resolution === 'NO_MONEY_MOVED' ? passwordCheckLimiter(req, res, next) : next()),
+  async (req, res) => {
+    const { id } = idParamsSchema.parse(req.params);
+    const body = settleBody.parse(req.body);
+    const admin = getAdmin(res);
+    if (body.resolution === 'NO_MONEY_MOVED') {
+      if (admin.role !== 'SUPER_ADMIN') throw forbidden('Only a super admin can close an update as "no money moved".');
+      const { currentPassword, ...input } = body;
+      await confirmActorPassword(admin, currentPassword, req);
+      sendSuccess(res, await settleReport(id, input, admin), 201);
+      return;
+    }
+    sendSuccess(res, await settleReport(id, body, admin), 201);
+  },
+);
 
 /** For the shop: one day of money in and out, with every rider's balance. */
 export const adminCashRouter = Router();
@@ -91,6 +124,10 @@ export function createRiderSelfRouter({ requireKeys }: { requireKeys: boolean })
   router.get('/operations/:requestId', async (req, res) => {
     sendSuccess(res, await lookupOperation(getAdmin(res).id, operationParams.parse(req.params).requestId));
   });
+  // Only the app keeps updates of its own, so only its door can send one to the shop.
+  if (requireKeys) {
+    router.post('/reports', async (req, res) => sendSuccess(res, await reportOperation(reportBody.parse(req.body), getAdmin(res))));
+  }
   router.post('/orders/:id/start', async (req, res) => {
     const { id } = idParamsSchema.parse(req.params);
     sendAction(res, await startDelivery(id, bodies.start.parse(req.body ?? {}), getAdmin(res)));

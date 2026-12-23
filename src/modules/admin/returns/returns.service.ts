@@ -10,6 +10,7 @@ import { netCashBetween } from '../payments/payments.service.js';
 import { activeRider, assignPickupInTx } from '../riders/riders.service.js';
 import { pickupAttemptKey } from '../riders/rider-attempts.js';
 import { recordRefundPaidInTx } from '../riders/rider-cash.service.js';
+import { refuseReported } from '../riders/rider-request-keys.js';
 import {
   caseInclude as include, checkReturnItems, fail, fingerprint, GOODS_WITH_CUSTOMER, hasOpenCase, insertReturnCase, lockOrder, orderSelect,
   moneySummary, purchasedLines, recordReturnEvent, staffActor, translateConflict, type CaseRow as Case, type OrderRow,
@@ -117,6 +118,8 @@ export async function actOnReturn(id: string, input: ReturnActionInput, admin: A
       const prior = await tx.returnCaseEvent.findUnique({ where: { caseId_requestId: { caseId: id, requestId: input.requestId } } });
       // A rider's repeat of their own step is answered from that step, even if the pickup has moved on since.
       const ownReplay = Boolean(prior && options.onlyForRiderId && prior.adminId === options.onlyForRiderId && prior.requestFingerprint === hash);
+      // An update the rider sent to the shop is never applied afterwards.
+      if (options.onlyForRiderId && !prior) await refuseReported(tx, options.onlyForRiderId, input.requestId);
       // Checked under the order lock, so a pickup moved to another rider meanwhile is refused.
       if (options.onlyForRiderId && row.pickupRiderId !== options.onlyForRiderId && !ownReplay) throw notFound('RETURN_NOT_FOUND', 'This pickup is not on your list.');
       if (prior) {

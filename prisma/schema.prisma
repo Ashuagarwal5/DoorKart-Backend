@@ -322,6 +322,7 @@ model Order {
   rider                 AdminUser?             @relation("OrderRider", fields: [riderId], references: [id], onDelete: Restrict)
   riderAssignments      RiderAssignment[]
   riderCashEntries      RiderCashEntry[]
+  phoneUpdates          RiderOperationSettlement[]
   returnCases           ReturnCase[]
   inventoryTransactions InventoryTransaction[]
   coupon                Coupon?                @relation(fields: [couponId], references: [id], onDelete: Restrict)
@@ -416,6 +417,7 @@ model OrderPayment {
   reversedBy         OrderPayment?      @relation("PaymentReversal")
   collectedByRider   AdminUser?         @relation("PaymentCollector", fields: [collectedByRiderId], references: [id], onDelete: Restrict)
   riderCashEntries   RiderCashEntry[]
+  operationSettlement RiderOperationSettlement?
 
   @@index([orderId, happenedAt, id])
   @@index([method, happenedAt])
@@ -522,6 +524,7 @@ model ReturnCase {
   pickupRider          AdminUser? @relation("PickupRider", fields: [pickupRiderId], references: [id], onDelete: Restrict)
   riderAssignments     RiderAssignment[]
   riderCashEntries     RiderCashEntry[]
+  phoneUpdates         RiderOperationSettlement[]
   items                ReturnCaseItem[]
   events               ReturnCaseEvent[]
   @@index([orderId, createdAt, id])
@@ -662,6 +665,7 @@ model AdminUser {
   assignmentsTo         RiderAssignment[]      @relation("AssignmentTo")
   cashCollected         OrderPayment[]         @relation("PaymentCollector")
   cashEntries           RiderCashEntry[]
+  phoneUpdates          RiderOperationSettlement[]
 }
 
 // What a rider owes the shop in cash, as permanent entries (a trigger refuses UPDATE and DELETE).
@@ -696,9 +700,71 @@ model RiderCashEntry {
   order              Order?             @relation(fields: [orderId], references: [id], onDelete: Restrict)
   returnCase         ReturnCase?        @relation(fields: [returnCaseId], references: [id], onDelete: Restrict)
   orderPayment       OrderPayment?      @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
+  operationSettlement RiderOperationSettlement?
 
   @@index([riderId, happenedAt, id])
   @@index([type, happenedAt])
+}
+
+enum RiderOperationRecordKind {
+  REPORT
+  SETTLEMENT
+}
+
+enum RiderOperationAction {
+  DELIVERED
+  PICKED_UP
+}
+
+enum RiderOperationResolution {
+  PAYMENT_RECORDED
+  REFUND_RECORDED
+  CORRECTION_RECORDED
+  NO_MONEY_MOVED
+}
+
+// A money update from a rider's phone that the server refused: the rider's REPORT of it ("Send to the shop"), and the
+// shop's SETTLEMENT that closes that report. Never money itself: a settlement points at money recorded in the usual
+// way, or says none moved. Rows are permanent (a trigger refuses UPDATE and DELETE); checks in the migration tie each
+// kind and resolution to the columns it needs. A reported request key is never applied (rider-request-keys.ts).
+model RiderOperationSettlement {
+  id                  String                    @id @default(cuid())
+  kind                RiderOperationRecordKind
+  riderId             String
+  // The request key the phone's refused action was sent with.
+  operationRequestId  String
+  action              RiderOperationAction
+  orderId             String
+  // Set for a pickup; orderId is then the return's order.
+  returnCaseId        String?
+  phoneAmountPaise    Int
+  receiptNumber       String?
+  // Report only: why the server refused it, and when the rider confirmed it by the phone's own clock.
+  refusalCode         String?
+  phoneTime           DateTime?
+  // Settlement only, from here to requestId.
+  reportId            String?                   @unique
+  resolution          RiderOperationResolution?
+  orderPaymentId      String?                   @unique
+  cashEntryId         String?                   @unique
+  recordedAmountPaise Int?
+  reason              String?
+  requestId           String?                   @unique
+  requestFingerprint  String
+  // The rider for a report, the shop's staff member for a settlement.
+  recordedById        String
+  recordedByName      String
+  createdAt           DateTime                  @default(now())
+  rider               AdminUser                 @relation(fields: [riderId], references: [id], onDelete: Restrict)
+  order               Order                     @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  returnCase          ReturnCase?               @relation(fields: [returnCaseId], references: [id], onDelete: Restrict)
+  report              RiderOperationSettlement? @relation("ReportSettlement", fields: [reportId], references: [id], onDelete: Restrict)
+  settledBy           RiderOperationSettlement? @relation("ReportSettlement")
+  orderPayment        OrderPayment?             @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
+  cashEntry           RiderCashEntry?           @relation(fields: [cashEntryId], references: [id], onDelete: Restrict)
+
+  @@unique([riderId, operationRequestId, kind])
+  @@index([riderId, kind, createdAt, id])
 }
 
 // Every time a delivery or pickup is given to, moved between, or taken from a rider. Rows are permanent
