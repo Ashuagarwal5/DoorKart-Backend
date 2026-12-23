@@ -23,7 +23,7 @@ export async function resetDatabase(): Promise<void> {
     prisma.$executeRaw`
     TRUNCATE "InventoryTransaction", "OrderStatusHistory", "PaymentStatusHistory", "OrderItem", "Order", "OrderCounter",
              "Customer", "ProductImage", "Product", "Category", "DeliveryArea", "AdminSession", "AdminUser",
-             "AccountSession", "Account", "EmailOtp", "Setting",
+             "AccountSession", "Account", "EmailOtp", "Setting", "HomePage",
              "NotificationEvent", "NotificationTemplate", "NotificationProviderConfig", "NotificationEventSetting"
     CASCADE
   `,
