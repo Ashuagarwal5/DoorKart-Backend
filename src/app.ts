@@ -93,7 +93,7 @@ export function createApp(options: AppOptions = {}): Express {
         ? null
         : { limit: env.catalogRateLimitPerMinute, windowMs: 60_000 };
   if (catalogLimit) {
-    const paths = ['/categories', '/brands', '/products', '/shop', '/home-page', '/delivery-areas'].map((path) => `${API_PREFIX}${path}`);
+    const paths = ['/categories', '/brands', '/products', '/most-bought', '/shop', '/home-page', '/delivery-areas'].map((path) => `${API_PREFIX}${path}`);
     app.use(paths, catalogRateLimiter(catalogLimit));
   }
   const trackingLimit = options.trackingRateLimit !== undefined ? options.trackingRateLimit : env.isTest ? null : DEFAULT_TRACKING_RATE_LIMIT;
@@ -104,7 +104,7 @@ export function createApp(options: AppOptions = {}): Express {
 
   // Customer routes only (never admin or rider): an outdated customer app is asked to update (426).
   app.use(
-    ['/categories', '/brands', '/products', '/shop', '/home-page', '/delivery-areas', '/delivery', '/checkout', '/orders', '/auth', '/account'].map((path) => `${API_PREFIX}${path}`),
+    ['/categories', '/brands', '/products', '/most-bought', '/shop', '/home-page', '/delivery-areas', '/delivery', '/checkout', '/orders', '/auth', '/account'].map((path) => `${API_PREFIX}${path}`),
     requireSupportedAppVersion
   );
   app.use(API_PREFIX, catalogRouter);

@@ -111,6 +111,7 @@ Base URL: `http://localhost:4000/api/v1`
 | GET    | `/categories`                  | Active categories, by display order                          |
 | GET    | `/products`                    | `page`, `limit` (max 50), `category` (slug), `featured`, `new`, `search` |
 | GET    | `/products/:identifier`        | By slug (preferred) or id                                    |
+| GET    | `/most-bought`                 | Bought by the most customers in 90 days, delivered orders only; `category` (slug); empty until enough is sold |
 | GET    | `/home-page`                   | What the website's home page shows; `content: null` = its standard page |
 | GET    | `/delivery-areas`              | Active areas with charges                                    |
 | POST   | `/checkout/quote`              | The exact total now; optional `couponCode` (then signed in)  |
