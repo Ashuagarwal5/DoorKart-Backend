@@ -12,7 +12,7 @@
 
 import { z } from 'zod';
 
-import { listProductsQuerySchema } from '../modules/catalog/catalog.schemas.js';
+import { listProductsQuerySchema, mostBoughtQuerySchema } from '../modules/catalog/catalog.schemas.js';
 import {
   accountAddressBodySchema,
 } from '../modules/accounts/account-addresses.schemas.js';
@@ -889,6 +889,16 @@ const paths: Record<string, Record<string, Json>> = {
         page: 1, limit: 20, category: 'stationery', search: 'notebook', sort: 'price_asc', inStock: 'true', minPrice: 5000, maxPrice: 50000,
       }),
       data: page(ref('Product')), example: { items: [exampleProduct], pagination: examplePagination },
+      errors: [400, 429],
+    }),
+  },
+  '/most-bought': {
+    get: operation({
+      tag: 'Catalog', summary: 'What customers bought most', security: 'none',
+      description: 'Products delivered to the most different customers in the last `days` days, best first, at most 10. Only products that can be ordered now. `items` is empty until at least 4 products were each bought by 3 customers. Holds no sales numbers.',
+      parameters: queryParameters(mostBoughtQuerySchema, { category: 'stationery' }),
+      data: { type: 'object', properties: { days: { type: 'integer' }, items: { type: 'array', items: ref('Product') } } },
+      example: { days: 90, items: [exampleProduct] },
       errors: [400, 429],
     }),
   },

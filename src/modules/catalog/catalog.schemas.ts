@@ -54,6 +54,13 @@ export const listProductsQuerySchema = z
 
 export type ListProductsQuery = z.infer<typeof listProductsQuerySchema>;
 
+export const mostBoughtQuerySchema = z.object({
+  /** Category slug; its subcategories are included. */
+  category: z.string().trim().min(1).max(100).optional(),
+});
+
+export type MostBoughtQuery = z.infer<typeof mostBoughtQuerySchema>;
+
 export const productIdentifierParamsSchema = z.object({
   identifier: z.string().trim().min(1).max(200),
 });
